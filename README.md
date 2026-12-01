@@ -15,11 +15,11 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 **Lutt-Net** aims to bring seamless multiplayer functionality to *Light Up The Town*.
 
-- **Estimated completion:** 1 month (⚠️ Most likely done by deadline)
+- **Estimated completion:** 2 months (⛔ We might not reach the Christmas Deadline.)
 - **Newest addition:** Bean (temporary player model) and animations
 - **Main problems:** Light syncing and textures - we are very close to fixing this
 
-If you have anything that could help us, please [open an issue](../../issues) on this repository.
+If you have anything that could help us, please [open an issue](../../issues) on this repository, as we are having issues with the sync bug, that just wont go away.
 
 - ‼️This mod also comes with a mod manager, which is a dependency.‼️
 
