@@ -1,0 +1,14 @@
+23:12:54 build: pause-button v11 (path handles), mod folder = D:/SteamLibrary/steamapps/common/Light Up The Town/LightUpTheTown/Binaries/Win64/ue4ss/Mods/ModManager
+23:12:54 Loaded. The 'mods' button appears on the main menu (F8 also opens it).
+23:13:02 Main menu not found yet (looked at 81 text blocks).
+23:13:02 Main menu not found yet (looked at 81 text blocks).
+23:13:02 Main menu not found yet (looked at 81 text blocks).
+23:13:06 Created the mods button from the game's own button class (UI_LUTT_Button_Generic_C).
+23:13:06 Added the mods button to the main menu (canvas, host W_MainMenu_C).
+23:17:22 pause: attempt 1 on Widget_Pause_C /Engine/Transient.GameEngine_2147482609:GameInstance_LUTT_C_2147482561.Widget_Pause_C_2147427229
+23:17:22 pause: found Widget_Pause_C, root=overlay
+23:17:22 pause: found 7 text widgets
+23:17:22 pause: options button widget = UI_LUTT_Button_Generic_C
+23:17:22 pause: container = VerticalBox
+23:17:22 Added the mods button to the pause menu.
+23:17:23 pause: options button vis=4 opacity=1.00
