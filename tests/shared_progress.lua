@@ -7,6 +7,7 @@ local function arr(values)
 end
 local a,b,c = "1:2:3:4","2:3:4:5","3:4:5:6"
 local data={Coins=arr({a,b}),SpentCoins=arr({}),OwnedDecorations=arr({}),OwnedClothing=arr({})}
+data.GetClass=function() return {ForEachProperty=function() end} end
 local unknown={}
 local save=setmetatable({},{__index=function(_,k)
     if not data[k] then unknown[k]=true end
