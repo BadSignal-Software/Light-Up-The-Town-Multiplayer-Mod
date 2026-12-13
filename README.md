@@ -1,9 +1,9 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
-[![Status](https://img.shields.io/badge/Status-Beta%20Development-orange)](#)
+[![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
 [![Version](https://img.shields.io/badge/Version-v1.0.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
-[![Build Stability](https://img.shields.io/badge/Current%20Build-Stable-red)](#)
+[![Build Stability](https://img.shields.io/badge/Current%20Build-Stable-green)](#)
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
