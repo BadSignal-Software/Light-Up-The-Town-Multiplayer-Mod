@@ -11,6 +11,117 @@ ModifierKey = {}
 RegisterKeyBind = function() end
 StaticFindObject = function() return nil end
 io.open = function() return nil end  -- disable mod file I/O in the test process
+-- Separate chunk so the cable tests' replacement serializers cannot mask errors.
+local prop_tests = [=[
+local function prop_tests()
+    local cane = "/Game/Blueprints/Decorations/Props/CandyCane/DS_Prop_CandyCane.DS_Prop_CandyCane"
+    local ice = "/Game/Blueprints/Decorations/Props/Icicles/DS_Prop_Icicles.DS_Prop_Icicles"
+    local a,b = "1:2:3:4","5:6:7:8"
+    local now,held,items,sent = 10,a,{},{}
+    os.clock=function() return now end
+    connected=true
+    getPawn=function() return {CurrentHeldDecoration=parseGuid(held)} end
+    send=function(line) sent[#sent+1]=line end
+    local function asset(path)
+        return {IsValid=function() return true end,GetFullName=function() return "Object "..path end}
+    end
+    local adj="1:0.7875:0:0:0.000:0.000:0.000:0|2:0.0000:0:0:0.000:26.235:180.000:0"
+    local function record(id,style,parent)
+        local t={Rotation={X=0.205,Y=-0.023,Z=0.978,W=0.033},Translation={X=50,Y=100,Z=200},
+                 Scale3D={X=0.788,Y=0.788,Z=0.788}}
+        local actor=asset("prop")
+        actor.AttachmentFinalized=false
+        local map={}
+        function map:ForEach(fn)
+            for i=1,2 do
+                local v={[RAW.float]=i==1 and 0.7875 or 0,
+                    [RAW.vec]={X=0,Y=i==2 and 26.235 or 0,Z=i==2 and 180 or 0}}
+                fn({get=function() return i end},{get=function() return v end})
+            end
+        end
+        return {[F.guid]=parseGuid(id),[F.class]=asset(PROP),[F.style]=asset(style),
+            [F.start]=t,[F.endloc]={X=0,Y=0,Z=0},[F.len]=0,[F.parent]=parseGuid(parent),
+            [F.adj]=map,[F.actor]=actor}
+    end
+    local mgr={MasterDecorationList={}}
+    function mgr.MasterDecorationList:ForEach(cb)
+        for g,v in pairs(items) do
+            cb({get=function() return parseGuid(g) end},{get=function() return v end})
+        end
+    end
+    getMgr=function() return mgr end
+    local function advance(dt) now=now+dt;flush_dirty() end
+    items[a]=record(a,cane,ZERO_GUID)
+    watch_props()
+    advance(0.3);advance(0.3)
+    held=ZERO_GUID
+    advance(0.3);snapshot()
+    assert(#sent==0,"held or airborne prop escaped")
+    items[a][F.actor].AttachmentFinalized=true
+    advance(0.3)
+    items[a][F.start].Translation.X=80
+    advance(0.3)
+    assert(#sent==0,"moving prop was sent")
+    advance(0.3)
+    assert(#sent==1 and cache[a][18]==cane and cache[a][19]==adj and cache[a][7]=="80.000")
+    local first=sent[1]
+    advance(0.3)
+    assert(#sent==1,"duplicate placement")
+    items[b]=record(b,ice,a)
+    local actor=items[b][F.actor]
+    actor.AttachmentFinalized=true
+    local live=items[b][F.start]
+    function actor:GetTransform() return live end
+    items[b][F.start]={Rotation=live.Rotation,Translation={X=0,Y=0,Z=0},Scale3D=live.Scale3D}
+    advance(3);advance(0.3)
+    assert(#sent==2 and cache[b][18]==ice and cache[b][17]==a and cache[b][7]=="50.000")
+    local second=sent[2]
+    snapshot()
+    assert(sent[3]==first and sent[4]==second,"snapshot lost parent or style")
+    items[a][F.start].Scale3D.X=1.2
+    mark_dirty(nil,{get=function() return parseGuid(a) end});advance(0.3)
+    assert(#sent==5 and cache[a][10]=="1.200","size-only edit ignored")
+    print("PASS prop discovery, hand and flight guards, stable placement, scale edits and F6")
+
+    items,cache,lastCore,sent={},{},{},{}
+    local built,adjusted={},0
+    findObj=function(path) if path==PROP or path==cane or path==ice then return asset(path) end end
+    function mgr:CreateDecorationFromSaveInfo(g,info)
+        local id=guidStr(g)
+        if id==b then assert(items[a],"child before parent") end
+        local obj=asset("prop")
+        function obj:K2_GetActorLocation() return info[F.start].Translation end
+        function obj:ApplyUserAdjustment(kind,data)
+            if kind==1 then assert(data[RAW.float]==0.7875) else assert(data[RAW.vec].Y==26.235) end
+            adjusted=adjusted+1
+        end
+        info[F.actor]=obj
+        items[id]=info
+        built[#built+1]=id
+    end
+    function mgr:DestroyDecoration(g) items[guidStr(g)]=nil end
+    handle(second);process_pending(2)
+    assert(#built==0)
+    handle(first);process_pending(2);process_pending(2)
+    assert(#built==2 and objPath(items[a][F.style])==cane and objPath(items[b][F.style])==ice)
+    assert(items[a][F.start].Rotation.W==0.033 and items[b][F.start].Scale3D.Z==0.788)
+    advance(0.7);apply_adjustments();verify_placements()
+    assert(adjusted==4 and #sent==2 and sent[1]:match("^ACK") and sent[1]:find("pivot offset 0.0",1,true))
+    handle(first);process_pending(2)
+    assert(#built==2)
+    local missing=split_tab(first:sub(3));missing[18]="/Game/Missing"
+    assert(not apply_upsert(missing) and items[a] and items[b])
+    items[b]=nil
+    mark_dirty(nil,{get=function() return parseGuid(b) end},true);advance(0.3)
+    assert(sent[#sent]=="D\t"..b,"quick prop deletion was ignored")
+    handle("D\t"..a)
+    assert(not items[a] and not cache[a])
+    print("PASS prop receive, parent order, adjustments, duplicate, missing style and two-way delete")
+end
+prop_tests()
+]=]
+assert(load(src:sub(1, stop) .. prop_tests, "@prop_sync"))()
+
 local tests = [=[
 
 local function cable_tests()
