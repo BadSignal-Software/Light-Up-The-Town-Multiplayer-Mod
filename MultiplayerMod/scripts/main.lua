@@ -1,4 +1,4 @@
--- LUTTNet v0.10.3 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.4 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -235,6 +235,34 @@ local function similar(a, b)
     for i = 13, 15 do if not close(i, 1.0) then return false end end   -- end location
     return true
 end
+-- The save list can contain the new anchors and the previous hand-drag curve.
+-- Compare in world space, allowing 2 cm for rounding and solver movement.
+-- A missing curve lets CreateDecorationFromSaveInfo simulate from the anchors.
+local function check_curve(f)
+    if not f[2]:find("Cable", 1, true) or not f[20] or f[20] == "-" then return end
+    local function matches(point, i)
+        local x, y, z = (point or ""):match("^(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)$")
+        x, y, z = tonumber(x), tonumber(y), tonumber(z)
+        if not (x and y and z) then return false end
+        return (x - tonumber(f[i]))^2 + (y - tonumber(f[i+1]))^2 + (z - tonumber(f[i+2]))^2 <= 4
+    end
+    if not matches(f[20]:match("^([^|]+)|"), 7) or not matches(f[20]:match("|([^|]+)$"), 13) then
+        f[20] = "-"
+    end
+end
+
+local function capture(info, core)
+    local f = split_tab(core)
+    f[20] = particles(info)
+    check_curve(f)
+    return f, "U\t" .. core .. "\t" .. f[20]
+end
+
+-- Allow exactly one upgrade from anchor-only to a settled curve. Comparing
+-- every particle every frame would recreate the entire chain on physics jitter.
+local function curve_upgrade(old, f)
+    return old and old[20] == "-" and f[20] and f[20] ~= "-" and f[2]:find("Cable", 1, true)
+end
 
 -- The game periodically calls UpdateDecorationInfo for ~100 decorations within milliseconds.
 -- A player never produces that many real edits, so a flood like that is ignored.
@@ -390,7 +418,8 @@ local function apply_upsert(f)
     if not mgr then return log("upsert dropped: no decoration manager (not in a level?)") end
     local g = f[1]
     local core = table.concat(f, "\t", 1, 19)
-    if similar(lastCore[g], core) then return end
+    check_curve(f)
+    if similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then return end
 
     local rebuilt = false
     applying = true
@@ -426,10 +455,6 @@ local function apply_upsert(f)
     cache[g] = f
     suppress[g] = os.clock() + 2.0
 
-    -- Apply particle positions to cable after creation (for physics/jiggle)
-    -- ParticlePositions is supplied in the save struct. Do not call guessed
-    -- native cable setters after reconstruction: the Blueprint dump does not
-    -- establish their signatures, and they can disturb cable attachment.
 
     log("<- U %s %s", g, short(f[2]))
 end
@@ -531,7 +556,8 @@ local function flush_dirty()
                 -- Never transmit incomplete origin-state placement previews.
                 if not (f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
                         and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000") then
-                    found[g] = { core = core, line = "U\t" .. core .. "\t" .. particles(info) }
+                    local fields, line = capture(info, core)
+                    found[g] = { core = core, fields = fields, line = line }
                 end
             end)
         end)
@@ -541,9 +567,13 @@ local function flush_dirty()
     for g in pairs(ready) do
         local e = found[g]
         if e then
-            if not similar(lastCore[g], e.core) then
+            if not similar(lastCore[g], e.core) or curve_upgrade(cache[g], e.fields) then
                 lastCore[g] = e.core
-                cache[g] = split_tab(e.core)
+                cache[g] = e.fields
+                -- One follow-up read even if the game never fires another hook.
+                if CFG.send_particles and e.fields[20] == "-" and e.fields[2]:find("Cable", 1, true) then
+                    dirty[g] = now + 0.25
+                end
                 lastLine[g] = e.line
                 lastTouched = g
                 send(e.line)
@@ -592,9 +622,9 @@ local function snapshot()
                 local info = v:get()
                 local core = core_of(info, g)
                 lastCore[g] = core
-                cache[g] = split_tab(core)
-                entries[#entries + 1] = { g = g, parent = guidStr(info[F.parent]),
-                                          line = "U\t" .. core .. "\t" .. particles(info) }
+                local fields, line = capture(info, core)
+                cache[g] = fields
+                entries[#entries + 1] = { g = g, parent = fields[17], line = line }
             end)
         end)
     end)
@@ -908,35 +938,9 @@ end
 -- Fallback (other player on an older version): measure how fast the puppet itself moved this tick.
 local anim = { lastT = nil, vx = 0, vy = 0, dbg = 0 }
 
--- Physics update for cables and held items on puppet
+-- Held-item physics only. Leave placed cables to the game's solver.
 local function update_physics_on_puppet()
     if not CFG.enable_puppet or not isvalid(puppet) then return end
-
-    -- Update cable physics on remote decorations (they should already have physics from post_create)
-    local mgr = getMgr()
-    if mgr then
-        pcall(function()
-            mgr.MasterDecorationList:ForEach(function(k, v)
-                pcall(function()
-                    local info = v:get()
-                    local actor = info[F.actor]
-                    if actor and actor:IsValid() and actor.GetCableParticleLocations then
-                        -- Wake up cable physics periodically
-                        pcall(function() actor:ForceSetAsleep(false) end)
-                        pcall(function() actor:SetCableAsleep(false) end)
-                        -- Apply small random impulse to cable for jiggle
-                        pcall(function()
-                            local comp = actor.CableComponent or actor:GetRootComponent()
-                            if comp and comp:IsValid() and comp.AddImpulse then
-                                local impulse = { X = math.random(-5, 5), Y = math.random(-5, 5), Z = math.random(-2, 2) }
-                                comp:AddImpulse(impulse)
-                            end
-                        end)
-                    end
-                end)
-            end)
-        end)
-    end
 
     -- Update held item physics on puppet
     if CFG.held_physics and heldVisual and heldVisual:IsValid() then
@@ -1458,4 +1462,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.3 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.4 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
