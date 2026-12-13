@@ -1,4 +1,4 @@
--- LUTTNet v0.10.9 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.10 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -28,13 +28,13 @@ local CFG = {
     enable_puppet      = true,   -- show the other player (set false to test if the puppet causes crashes)
     puppet_delay       = 3.0,    -- seconds after connecting before the puppet is spawned
     enable_decorations = true,   -- apply decoration changes from the other player (false = positions only)
-    sync_animation = true,    -- walk/run animation on the other player's puppet (needs the sender to run v0.7 for exact speed)
+    sync_animation = true,    -- movement and the remote player's throw montage
     sync_held_item = true,    -- master switch for held-item sync (what the other player carries)
     held_send      = true,    -- this machine tells the other player what it is holding
     held_show      = true,    -- this machine shows what the other player is holding
     held_use_hand_bone = true, -- attach held items to Bean's LeftHand/RightHand bone (false = old ObjectLeft/ObjectRight points)
     held_trace     = true,    -- crash breadcrumbs: if the game dies inside a held-item step, the next launch turns that side off
-    held_physics   = true,    -- enable physics simulation on held items so they jiggle
+    jiggle_lights  = true,    -- bounce newly thrown strings while keeping their ends fixed
     debug_anim     = false,    -- log puppet speed about once a second (set false once animations work)
     tick_ms        = 33,      -- main loop (puppet smoothing); inbox + position every 3rd tick
 }
@@ -554,19 +554,73 @@ local function refresh_bulbs(actor, p)
     if not ok then log("bulb update failed %s: %s", p.f[1], tostring(err)) end
 end
 
-local function check_cable_shape(actor, p)
+-- A short damped vibration about the sender's curve. Limit movement to
+-- vertical displacement so a wall-facing span never flips through the wall.
+-- Work on fresh points, never mutate the saved curve or either anchor.
+local function swing_frame(points, t)
+    if t >= 1.1 then return points end
+    local first, last = points[1], points[#points]
+    local span = math.sqrt((last.X-first.X)^2+(last.Y-first.Y)^2+(last.Z-first.Z)^2)
+    local amp = math.min(16, 0.065*span)*math.exp(-3.6*t)
+    local phase = t*math.max(13, math.min(26, 300/math.sqrt(math.max(span,1))))
+    local frame = {first}
+    for i=2,#points-1 do
+        local v, u = points[i], (i-1)/(#points-1)
+        local dz = math.sin(math.pi*u)*math.sin(phase) -
+            0.35*math.sin(2*math.pi*u)*math.sin(1.8*phase)
+        frame[i] = {X=v.X, Y=v.Y, Z=v.Z-amp*dz}
+    end
+    frame[#points] = last
+    return frame
+end
+
+local function swing_step(actor, comp, p, target, finish)
+    local now = os.clock()
+    local frame = finish and target or swing_frame(target, now-p.swing)
+    local ok, result = pcall(function()
+        return comp:SetCableParticleLocations(frame, true, true)
+    end)
+    if ok and result ~= false then
+        refresh_bulbs(actor, p)
+        if frame ~= target and p.meshStatus == "mesh-update-called" then return "swing" end
+    end
+    p.swing = nil
+    if not ok or result == false or frame ~= target then
+        -- A failed mesh update must not strand the cable partway through a bounce.
+        comp:SetCableParticleLocations(target, true, true)
+        refresh_bulbs(actor, p)
+    end
+    return "recheck"
+end
+
+local function check_cable_shape(actor, p, finish)
     local f = p.f
     local raw, reason, comp = live_curve({[F.actor]=actor})
     if not raw then return "curve-unreadable: " .. tostring(reason) end
     local live, sent = decode_curve(raw), decode_curve(f[20])
     if #live < 3 or #sent < 3 then return "curve-too-short" end
     local target = match_particle_count(sent, #live)
+    if p.swing then return swing_step(actor, comp, p, target, finish) end
     local worst = 0
     for i, v in ipairs(live) do
         local w = target[i]
         worst = math.max(worst, (v.X-w.X)^2 + (v.Y-w.Y)^2 + (v.Z-w.Z)^2)
     end
     local detail = string.format(" (max %.1f, points %d/%d)", math.sqrt(worst), #live, #sent)
+    if p.thrown and CFG.jiggle_lights and not p.writes and cable_setter_supported() then
+        p.thrown = nil
+        if worst > 9 then
+            if comp:SetCableParticleLocations(target, true, true) == false then return "curve-rejected" .. detail end
+            p.writes = 1
+        end
+        refresh_bulbs(actor, p)
+        if p.meshStatus == "mesh-update-called" then
+            p.swing = os.clock()
+            vlog("remote string %s: landing", f[1])
+            return "swing"
+        end
+        return "recheck"
+    end
     if worst <= 9 or (p.writes or 0) >= 2 then
         -- Also handle a cable that settled on its own or a mesh that wasn't
         -- ready during the write. Don't update it twice after a successful call.
@@ -587,11 +641,12 @@ local function check_cable_shape(actor, p)
     return "recheck"
 end
 
-local function verify_placements()
+local function verify_placements(finish, onlyGuid)
     if not next(checks) then return end
     local now, due, actors = os.clock(), {}, {}
     for g, p in pairs(checks) do
-        if now >= p.due then due[g] = "missing" end
+        if (finish and p.swing and (not onlyGuid or onlyGuid == g)) or
+            (not finish and now >= p.due) then due[g] = "missing" end
     end
     if not next(due) then return end
     local mgr = getMgr()
@@ -615,17 +670,26 @@ local function verify_placements()
         if status == "spawned" and CFG.send_particles and cache[g] == f and f.received
             and f[2]:find("Cable", 1, true) and f[21] ~= "approx" and anchored(f[20], f) then
             applying = true
-            local read, result = pcall(check_cable_shape, actors[g], p)
+            local read, result = pcall(check_cable_shape, actors[g], p, finish)
             applying = false
             if not read then log("curve check failed %s: %s", g, tostring(result)) end
             status = read and result or "curve-check-failed"
         end
-        if status == "missing" and cache[g] and cache[g].received then
+        -- A fresh throw gets an early check for the bounce. If the Blueprint
+        -- isn't ready, give it the normal setup interval before diagnosing it.
+        if p.thrown and not p.waited and (status == "missing" or status == "no-actor"
+            or status == "curve-too-short" or status:find("curve-unreadable",1,true)) then
+            status, p.waited = "recheck", true
+        end
+        if status == "missing" and cache[g] and cache[g].received and not dirty[g] then
             -- Allow F6 to replace stale cache entries. Never automatically
             -- resurrect a decoration removed after a successful placement.
             cache[g], lastCore[g] = nil, nil
         end
-        if status == "recheck" then
+        if status == "swing" then
+            p.due = now
+            checks[g] = p
+        elseif status == "recheck" then
             p.due = now + 0.65
             checks[g] = p
         elseif status == "no-actor" and cache[g] == p.f and not p.retried then
@@ -709,6 +773,10 @@ end
 local function queue_upsert(f)
     local g = f[1]
     gone[g] = nil
+    if checks[g] and checks[g].swing then
+        if similar(lastCore[g], table.concat(f, "\t", 1, 19)) then return end
+        verify_placements(true, g)
+    end
     checks[g] = nil
     -- Unfinished decorations can exist in the manager before the player
     -- places them. They contain an identity transform at the world origin.
@@ -720,7 +788,14 @@ local function queue_upsert(f)
     local now = os.clock()
     local old = pending[g]
     local isCable = f[2] and f[2]:find("Cable", 1, true)
-    pending[g] = { f = f, due = now + (isCable and 0.7 or 0.0), giveup = old and old.giveup or (now + 3.0) }
+    -- Only the original release carries this transient flag. Snapshots, edits
+    -- and retries must not restart the effect on existing decorations.
+    local thrown = isCable and f[21] == "throw" and f[18] and
+        f[18]:find("/Cables/StringLights/", 1, true) and anchored(f[20], f)
+        and (not cache[g] or curve_upgrade(cache[g], f))
+    if f[21] == "throw" then f[21] = nil end
+    pending[g] = { f=f, thrown=thrown, due=now + (thrown and 0.15 or (isCable and 0.7 or 0)),
+                   giveup=old and old.giveup or (now + 3.0) }
 end
 
 local function process_pending(maxN)
@@ -742,7 +817,7 @@ local function process_pending(maxN)
                 pending[g] = nil
                 local repair = p.retried and cache[g] == p.f
                 if apply_upsert(p.f, repair) then
-                    p.due = now + 0.6
+                    p.due = now + (p.thrown and 0.15 or 0.6)
                     checks[g] = p
                 else
                     retry_placement(g, p, "create-failed")
@@ -759,13 +834,16 @@ end
 -- Now a hook only notes WHICH decoration (4 integers) changed; the real data is read a moment
 -- later, from the decoration manager's own list, outside the game's function call.
 
-local function mark_dirty(self, guidP)
+local function mark_dirty(self, guidP, deleting)
     if applying then return end
     local ok, g = pcall(function() return guidStr(guidP:get()) end)
     if not ok then return end
     if is_bulk(g) then return end
+    -- A player may cut a landing string during the normal echo suppression
+    -- window. Let flush_dirty confirm it was removed before sending D.
+    local cutting = deleting == true and checks[g] and checks[g].swing
     local sup = suppress[g]
-    if sup and os.clock() < sup then return end
+    if sup and os.clock() < sup and not cutting then return end
     dirty[g] = os.clock()
 end
 
@@ -894,7 +972,10 @@ local function flush_dirty()
                     if f[21] == "approx" then dirty[g] = now + 0.25 end
                     lastLine[g] = "U\t" .. table.concat(f, "\t")
                     lastTouched = g
-                    send(lastLine[g])
+                    local thrown = (not old or (not old.received and curve_upgrade(old, f)))
+                        and f[18]:find("/Cables/StringLights/", 1, true)
+                        and f[21] == nil and anchored(f[20], f)
+                    send(lastLine[g] .. (thrown and "\tthrow" or ""))
                     vlog("-> U %s %s", g, short(f[2]))
                 end
             end
@@ -912,7 +993,7 @@ local hooked = {}
 local function install_hooks()
     local want = {
         UpdateDecorationInfo = mark_dirty,
-        DestroyDecoration    = mark_dirty,
+        DestroyDecoration    = function(self, guidP) mark_dirty(self, guidP, true) end,
         SwapDecoration       = mark_dirty,
         AddDecUserAdjustment = mark_dirty,
         ReceiveTick          = function() if on_tick then on_tick() end end,   -- runs every frame on the game thread
@@ -927,6 +1008,7 @@ end
 
 ---------------------------------------------------------------- snapshot on connect
 local function snapshot()
+    verify_placements(true)  -- restore any active swing before reading the manager
     local mgr = getMgr()
     if not mgr then return log("snapshot skipped: no manager") end
     local heldStr = held_guid()
@@ -1051,6 +1133,132 @@ local function class_name(o)
     return n
 end
 
+-- Observe the local character, never the puppet. Only these built-in montages
+-- can be requested by a peer. Do not call Throw2 (it would place another item).
+local throws = { names={"Player_Throw_01_Montage", "Player_Throw_var2_v01_Montage",
+                        "Player_Throw_var3_v01_Montage"} }
+local function throw_path(i)
+    local name = throws.names[i]
+    return "/Game/Blueprints/Player/Animation/Throw/" .. name .. "." .. name
+end
+
+local function reset_throws()
+    throws.index, throws.pos, throws.last, throws.pending = nil, nil, nil, nil
+    throws.sent, throws.waiting = nil, nil
+end
+
+local function observe_throw()
+    if not connected or not CFG.sync_animation then return end
+    local pawn = getPawn()
+    if not pawn then return end
+    local now, index, pos, rate = os.clock(), nil, nil, 1
+    pcall(function()
+        local ok, montage = pcall(function() return pawn:GetCurrentMontage() end)
+        if not ok or not isvalid(montage) then
+            montage = pawn.Mesh:GetAnimInstance():GetCurrentActiveMontage()
+        end
+        if not isvalid(montage) then return end
+        local path = objPath(montage)
+        for i in ipairs(throws.names) do
+            if path == throw_path(i) then index = i; break end
+        end
+        if not index then return end
+        local instance = pawn.Mesh:GetAnimInstance()
+        pos = instance:Montage_GetPosition(montage)
+        rate = instance:Montage_GetPlayRate(montage)
+    end)
+    local started = index and (index ~= throws.index or
+        (pos and throws.pos and pos + 0.05 < throws.pos))
+    throws.index, throws.pos = index, pos
+
+    -- Some camera modes may skip the montage. Detect an actual release, not
+    -- a mouse click, initial save state, equipment change or cancelled preview.
+    local ok, guid = pcall(function() return guidStr(pawn.LastThrownDecoration) end)
+    if ok then
+        if throws.last and guid ~= ZERO_GUID and guid ~= throws.last and
+            (not throws.sent or now - throws.sent > 0.55) then
+            throws.waiting = now + 0.1
+        end
+        throws.last = guid
+    end
+    if started or (throws.waiting and now >= throws.waiting) then
+        throws.waiting = nil
+        if not throws.sent or now - throws.sent > 0.15 then
+            throws.sent = now
+            send(string.format("T\t%d\t%.3f", index or 1, tonumber(rate) or 1))
+            vlog("-> throw %s", throws.names[index or 1])
+        end
+    end
+end
+
+local function receive_throw(f)
+    if not connected or not CFG.sync_animation or not CFG.enable_puppet then return end
+    local i, rate = tonumber(f[1]), tonumber(f[2]) or 1
+    if not throws.names[i] or not (rate >= 0.25 and rate <= 4) then return end
+    throws.pending = { index=i, rate=rate, at=os.clock() }
+end
+
+local function play_throw()
+    local event = throws.pending
+    if not event then return end
+    throws.pending = nil
+    if os.clock() - event.at > 0.5 or not isvalid(puppet) then return end
+    local ok, duration = pcall(function()
+        local montage = findObj(throw_path(event.index))
+        if not isvalid(montage) or class_name(montage) ~= "AnimMontage" then return end
+        return puppet:PlayAnimMontage(montage, event.rate, FName("None"))
+    end)
+    if ok and tonumber(duration) and duration > 0 then
+        vlog("<- throw %s", throws.names[event.index])
+    else
+        log("throw playback failed %s: %s", throws.names[event.index], tostring(duration))
+    end
+end
+
+-- The held mesh uses a separate vertex-colour material on the bulbs. Its
+-- dynamic instance is local, so send the six colours, never the instance.
+local lightDir = "/Game/Meshes/Decorations/Items/Current/SkeletalMesh/Cable/StringLight/"
+local heldLights = lightDir .. "HeldCableSK.HeldCableSK"
+local function bulb_slot(comp)
+    local i = comp:GetMaterialIndex(FName("M_Dec_Light"))
+    if i and i >= 0 then return i end
+    for slot = 0, comp:GetNumMaterials()-1 do
+        local path = objPath(comp:GetMaterial(slot))
+        if path:find("M_Dec_Light",1,true) or path:find("M_Light_VertexColor",1,true) then return slot end
+    end
+end
+
+local function read_palette(comp)
+    local slot = bulb_slot(comp)
+    if not slot then return end
+    local mat = comp:GetMaterial(slot)
+    if class_name(mat) ~= "MaterialInstanceDynamic" then return end
+    local colors, lit = {}, false
+    for i = 1, 6 do
+        local c = mat:K2_GetVectorParameterValue(FName("Color0"..i))
+        if c.R + c.G + c.B > 0 then lit = true end
+        colors[i] = string.format("%.4f,%.4f,%.4f", c.R, c.G, c.B)
+    end
+    if lit then return table.concat(colors, "|") end
+end
+
+local function show_palette(comp, palette)
+    local slot = bulb_slot(comp)
+    if not slot then return end
+    local mat = findObj(lightDir .. "M_Light_VertexColor.M_Light_VertexColor")
+    if not isvalid(mat) or class_name(mat) ~= "Material" then return end
+    local inst = comp:CreateDynamicMaterialInstance(slot, mat, FName("None"))
+    if not isvalid(inst) or not palette then return end
+    local i = 0
+    for s in palette:gmatch("[^|]+") do
+        local r,g,b = s:match("^([%d.]+),([%d.]+),([%d.]+)$")
+        r,g,b = tonumber(r),tonumber(g),tonumber(b)
+        i = i+1
+        if i > 6 or not r or not g or not b or math.max(r,g,b) > 100 then return end
+        inst:SetVectorParameterValue(FName("Color0"..i), {R=r,G=g,B=b,A=1})
+    end
+end
+
 local heldWanted   = nil    -- { kind, mesh, sx, sy, sz, attach, socket, lx, ly, lz, rp, ry, rr } or nil = empty hands
 local heldKey      = "-"
 local heldVisual   = nil    -- the plain mesh actor we attach to the puppet (never a game decoration, so nothing syncs back)
@@ -1086,7 +1294,8 @@ local function set_held_wanted(f)
         heldWanted = { kind = kind, mesh = f[2], sx = sc(3), sy = sc(4), sz = sc(5),
                        attach = attach, socket = socket,
                        lx = n(8, 0), ly = n(9, 0), lz = n(10, 0), rp = n(11, 0), ry = n(12, 0), rr = n(13, 0) }
-        key = table.concat({ kind, f[2], attach, socket }, "|")
+        if f[2] == heldLights and f[14] and #f[14] <= 256 then heldWanted.palette = f[14] end
+        key = table.concat({ kind, f[2], attach, socket, heldWanted.palette or "" }, "|")
     end
     if key ~= heldKey then
         heldKey = key
@@ -1134,7 +1343,7 @@ local function build_held_visual()
     if not isvalid(comp) then log("held: no mesh component on the spawned actor"); destroy_held_visual(); return end
 
     -- 3) mesh + look
-    step("show:mesh", function()
+    local ready = step("show:mesh", function()
         comp:SetMobility(2)                                   -- Movable, otherwise the mesh can't be set at runtime
         if isSkel then
             if not pcall(function() comp:SetSkeletalMesh(mesh, true) end) then
@@ -1143,20 +1352,16 @@ local function build_held_visual()
         else
             comp:SetStaticMesh(mesh)
         end
-        -- Enable physics for jiggle effect on held items
-        if CFG.held_physics then
-            comp:SetCollisionEnabled(3)  -- QueryAndPhysics (1=QueryOnly, 2=PhysicsOnly, 3=QueryAndPhysics)
-            comp:SetSimulatePhysics(true)
-            comp:SetMassOverrideInKg(NAME_None, 0.5, true)  -- Light mass for jiggle
-            comp:SetLinearDamping(0.1)
-            comp:SetAngularDamping(0.1)
-            a:SetActorEnableCollision(true)
-        else
-            comp:SetCollisionEnabled(0)
-            a:SetActorEnableCollision(false)
-        end
+        -- This visual is driven by the character's animated hand. Simulating
+        -- a second rigid body here can pull it off the socket.
+        comp:SetSimulatePhysics(false)
+        comp:SetCollisionEnabled(0)
+        a:SetActorEnableCollision(false)
         a:SetActorScale3D({ X = w.sx, Y = w.sy, Z = w.sz })
+        return true
     end)
+    if not ready then destroy_held_visual(); log("held: mesh setup failed"); return end
+    if w.mesh == heldLights then step("show:bulbs", function() show_palette(comp, w.palette) end) end
 
     -- 4) attach to the puppet. The parent must really be a component: handing an actor (or anything else)
     --    to K2_AttachToComponent is a type confusion inside the engine, and that is not catchable from Lua.
@@ -1197,8 +1402,7 @@ local function build_held_visual()
     -- cannot catch (this was the v0.7.1 / v0.7.2 held-item crash, UE4SS.dll+0x2cccd1). So always pass FName(...).
     local attached = step("show:attach", function()
         local sock = FName(socketName)
-        a:K2_AttachToComponent(parent, sock, 2, 2, 1, false)
-        return true
+        return a:K2_AttachToComponent(parent, sock, 2, 2, 1, false) ~= false
     end)
     if not attached then log("held: attach failed (parent %s, socket %s)", tostring(w.attach), tostring(socketName)); destroy_held_visual(); return end
     pcall(function() a:K2_SetActorRelativeLocation({ X = w.lx, Y = w.ly, Z = w.lz }, false, {}, true) end)
@@ -1223,24 +1427,6 @@ local function update_held_visual()
             destroy_held_visual()
             log("showing the other player's held item switched off after repeated errors")
         end
-    end
-
-    -- Apply physics impulse to held item when puppet moves (for jiggle)
-    if ok and CFG.held_physics and heldVisual and heldVisual:IsValid() then
-        pcall(function()
-            local comp = nil
-            if heldWanted and heldWanted.kind == "K" then
-                comp = heldVisual.SkeletalMeshComponent
-            else
-                comp = heldVisual.StaticMeshComponent
-            end
-            if comp and comp:IsValid() and comp.SetSimulatePhysics then
-                comp:SetSimulatePhysics(true)
-                -- Apply small random impulse for jiggle effect
-                local impulse = { X = math.random(-10, 10), Y = math.random(-10, 10), Z = math.random(-5, 5) }
-                comp:AddImpulse(impulse)
-            end
-        end)
     end
 end
 
@@ -1273,35 +1459,6 @@ end
 -- Preferred source: the real velocity measured on the other player's game (sent with each position).
 -- Fallback (other player on an older version): measure how fast the puppet itself moved this tick.
 local anim = { lastT = nil, vx = 0, vy = 0, dbg = 0 }
-
--- Held-item physics only. Leave placed cables to the game's solver.
-local function update_physics_on_puppet()
-    if not CFG.enable_puppet or not isvalid(puppet) then return end
-
-    -- Update held item physics on puppet
-    if CFG.held_physics and heldVisual and heldVisual:IsValid() then
-        pcall(function()
-            local comp = nil
-            if heldWanted and heldWanted.kind == "K" then
-                comp = heldVisual.SkeletalMeshComponent
-            else
-                comp = heldVisual.StaticMeshComponent
-            end
-            if comp and comp:IsValid() and comp.AddImpulse then
-                -- Apply small impulse based on puppet velocity for natural jiggle
-                local vel = puppet.CharacterMovement.Velocity
-                if vel and (vel.X ~= 0 or vel.Y ~= 0 or vel.Z ~= 0) then
-                    local impulse = { X = vel.X * 0.01, Y = vel.Y * 0.01, Z = vel.Z * 0.01 + math.random(-2, 2) }
-                    comp:AddImpulse(impulse)
-                else
-                    -- Small random impulse when stationary
-                    local impulse = { X = math.random(-3, 3), Y = math.random(-3, 3), Z = math.random(-1, 1) }
-                    comp:AddImpulse(impulse)
-                end
-            end
-        end)
-    end
-end
 
 local function set_puppet_velocity(oldX, oldY, newX, newY, teleported)
     if not CFG.sync_animation then return end
@@ -1356,7 +1513,7 @@ local function update_puppet()
         set_puppet_velocity(cur.X, cur.Y, nx, ny, teleport)
     end)
     update_held_visual()
-    update_physics_on_puppet()
+    play_throw()
 end
 
 ---------------------------------------------------------------- held item: what the LOCAL player carries
@@ -1494,6 +1651,9 @@ local function describe_held(pawn)
         return sc.X, sc.Y, sc.Z
     end)
     if sx then d.sx, d.sy, d.sz = sx, sy, sz end
+    if path == heldLights then
+        d.palette = step("send:bulbs", function() return read_palette(comp) end)
+    end
     return d
 end
 
@@ -1534,6 +1694,9 @@ local function send_held(pawn)
         key = table.concat({ d.kind, d.mesh, d.attach, d.socket }, "|")
         line = string.format("H\t%s\t%s\t%.3f\t%.3f\t%.3f\t%s\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f",
             d.kind, d.mesh, d.sx, d.sy, d.sz, d.attach, d.socket, d.lx, d.ly, d.lz, d.rp, d.ry, d.rr)
+        if d.palette then
+            key, line = key .. "|" .. d.palette, line .. "\t" .. d.palette
+        end
     else
         key, line = "-", "H\t-"
     end
@@ -1616,8 +1779,13 @@ local function handle(line)
     if kind == "U" then if CFG.enable_decorations then queue_upsert(f) end
     elseif kind == "D" then if CFG.enable_decorations then apply_destroy(f[1]) end
     elseif kind == "ACK" and f[1] and f[2] then log("peer placement %s: %s", f[1], f[2])
-    elseif kind == "HELLO" then connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected"); snapshot()
+    elseif kind == "T" then receive_throw(f)
+    elseif kind == "HELLO" then
+        reset_throws()
+        connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected"); snapshot()
     elseif kind == "BYE" then
+        reset_throws()
+        verify_placements(true)
         checks, pending = {}, {}
         connected = false; heldWanted = nil; heldKey = "-"; remove_puppet(); log("peer disconnected")
     elseif kind == "H" then if CFG.sync_held_item and CFG.held_show then set_held_wanted(f) end
@@ -1789,6 +1957,7 @@ on_tick = function()
     end
     local ok, err = pcall(function()
         if tick % 3 == 0 then read_inbox(); send_position(); flush_dirty() end
+        observe_throw()
         for _ = 1, 20 do
             local line = table.remove(queue, 1)
             if not line then break end
@@ -1806,4 +1975,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.9 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.10 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
