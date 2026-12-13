@@ -176,7 +176,7 @@ local function shape_tests()
         cb({get=function() return parseGuid(g) end},{get=function() return {[F.actor]=actor} end})
         iterating=false
     end
-    getMgr=function() return {MasterDecorationList=list} end
+    getMgr=function() return {MasterDecorationList=list, DestroyDecoration=function() end} end
     send=function(line) replies[#replies+1]=line end
     os.clock=function() return now end
     local function step()
@@ -216,6 +216,46 @@ local function shape_tests()
     install(shape);cache[g].received=nil;actual[2].Y=0;step()
     install(shape);cache[g][21]="approx";actual[2].Y=0;step()
     assert(writes==3 and #replies==6)
+    -- Updating the cable must move the existing bulbs, including after a
+    -- second write. The mock bulbs keep their old positions until refreshed.
+    local style="/Game/Blueprints/DecorationData/Cables/StringLights/DS_StringLight_Vintage01.DS_StringLight_Vintage01"
+    local updates, bulbs = 0, {}
+    function actor:UpdateMeshTransforms()
+        assert(applying and not iterating)
+        updates=updates+1
+        bulbs={}
+        for i,v in ipairs(actual) do bulbs[i]={X=v.X,Y=v.Y,Z=v.Z} end
+    end
+    local function place_lights(curve)
+        install(curve)
+        cache[g][18]=style
+    end
+    place_lights(shape)
+    actual[2].Y=5
+    step()
+    assert(updates==1 and bulbs[2].Y==45,"bulbs refreshed before the cable was corrected")
+    step()
+    assert(updates==1 and replies[#replies]:find("mesh-update-called",1,true))
+    place_lights(shape);step()
+    assert(updates==2,"a settled string still needs its mesh update")
+    place_lights(shape);actual[2].Y=5;step()
+    actual[2].Y=5;step();step()
+    assert(updates==4 and bulbs[2].Y==45,"bulbs did not follow the second correction")
+    install(shape);cache[g][18]="/Game/Blueprints/DecorationData/Cables/Garland/Other"
+    actual[2].Y=5;step();step()
+    place_lights(shape);cache[g].received=nil;step()
+    place_lights(shape);cache[g][21]="approx";step()
+    assert(updates==4,"local, approximate or unrelated decoration was modified")
+    local update=actor.UpdateMeshTransforms
+    actor.UpdateMeshTransforms=function() error("mock mesh not ready") end
+    place_lights(shape);actual[2].Y=5;step()
+    assert(checks[g] and checks[g].meshStatus=="mesh-update-failed")
+    actor.UpdateMeshTransforms=update
+    step()
+    assert(updates==5 and replies[#replies]:find("mesh-update-called",1,true))
+    handle("D\t"..g)
+    assert(not cache[g] and not checks[g],"delete kept the remote light alive")
+    print("PASS bulb refresh order, drift, style guards, delayed retry and deletion")
     print("PASS curve comparison, correction, resampling, drift limit, signature and ownership guards")
 end
 shape_tests()
