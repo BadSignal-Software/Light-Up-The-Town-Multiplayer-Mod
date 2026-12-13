@@ -3,25 +3,23 @@
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
 [![Version](https://img.shields.io/badge/Version-v1.0.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
-[![Build Stability](https://img.shields.io/badge/Current%20Build-Stable-green)](#)
+[![Build Stability](https://img.shields.io/badge/Current%20Build-Stable%20%26%20Playable-green)](#)
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
-> ⚠️ **IMPORTANT:** This mod is currently in an **early alpha** build. Multiplayer and animations are the only features working right now. The build is **unstable** and may not work as intended. Expect bugs and frequent updates.
+> ✅ **BUILD UPDATE:** The most recent build is **stable and fully playable**! Major sync bugs—including main light and decoration syncing—have been resolved. While the mod is still in active Beta development, you can jump in and play with friends right now.
 
 ---
 
 ## 📌 Project Overview
 
-**Lutt-Net** aims to bring seamless multiplayer functionality to *Light Up The Town*.
+**Lutt-Net** brings seamless multiplayer functionality to *Light Up The Town*, allowing you and your friends to decorate and light up the town together.
 
-- **Estimated completion:** 7 days (✅ Its looking like we are going to reach the new years deadline.)
-- **Newest addition:** Bean (temporary player model) and animations
-- **Main problems:** Light syncing and textures - we are very close to fixing this
+- **Current focus:** Integrating support for the new **custom outfits** added in the game's latest update, alongside extra decoration syncing.
+- **Newest additions:** Major stability overhaul, working main light sync, decoration sync, and custom player animations.
+- **Mod Manager:** ‼️ This mod comes with a mod manager, which is a required dependency. ‼️
 
-If you have anything that could help us, please [open an issue](../../issues) on this repository, as we are having issues with the sync bug, that just wont go away.
-
-- ‼️This mod also comes with a mod manager, which is a dependency.‼️
+Found a bug or have an idea? Please [open an issue](../../issues) on this repository to help us improve the mod!
 
 ---
 
@@ -36,9 +34,9 @@ If you have anything that could help us, please [open an issue](../../issues) on
 
 ## ⚡ Current Status & Features
 
-- **Current version:** `V1.0.0`
+- **Current version:** `v1.0.0`
 - **Development phase:** Beta Development
-- **Build stability:** Stable
+- **Build stability:** Stable & Playable
 - **Core architecture:** UE4SS injection + Python bridge (`bridge.py`)
 
 ---
@@ -93,9 +91,9 @@ python bridge.py join <HOST_IP_OR_DOMAIN> 7777
 
 ## 🌐 Networking Setup Options
 
-‼️ WE ARE PLANNING TO MAKE MULTIPLAYER JOINING MUCH SIMPLER LATER ON ONCE WE HAVE THE BASICS OF THE MOD DOWN - ADDING ROOM CODES ‼️
+> 📢 **Coming Soon:** We are working on an automated **Room Code system** and in-game GUI so you won't need to use the command line or third-party networking tools to join friends!
 
-To play with people outside your local network, pick one of the following methods.
+Until then, pick one of the following methods to play with people outside your local network:
 
 ### Method 1: Tailscale (Recommended)
 
@@ -108,7 +106,7 @@ To play with people outside your local network, pick one of the following method
 1. Open your router settings and forward port `7777` (UDP/TCP) to the host machine.
 2. Use the host's public IP address or a Dynamic DNS (DDNS) hostname.
 
-> **Note:** Make sure your ISP doesn't put you behind CGNAT, as this prevents port forwarding from working, this is only relevant if you are using method 2.
+> **Note:** Make sure your ISP doesn't put you behind CGNAT, as this prevents port forwarding from working (only relevant for Method 2).
 
 ---
 
@@ -122,15 +120,16 @@ To play with people outside your local network, pick one of the following method
 
 ## 🗺️ Roadmap & Future Improvements
 
-- [ ] In-game GUI
-- [ ] Automated room code system (no command line required)
 - [x] Super easy installation
-- [x] Stability fixes and sync optimization - Open an issue if there is any issues
+- [x] Stability fixes and sync optimization
 - [x] Main light sync
 - [x] Decoration sync
-- [ ] Extra decoration sync (tinsel, baubels)
-- [ ] Coin balance
-- [ ] Shared Decoration + Clothes unlocks
+- [ ] **Support for new custom outfits** (from the latest game update)
+- [ ] Extra decoration sync (tinsel, baubles)
+- [ ] Shared coin balance
+- [ ] Shared decoration & clothes unlocks
+- [ ] In-game GUI
+- [ ] Automated room code system (no command line required)
 
 ---
 
