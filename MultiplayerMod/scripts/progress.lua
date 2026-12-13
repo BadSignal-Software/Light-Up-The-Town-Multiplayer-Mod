@@ -5,7 +5,9 @@ return function(api)
     local fields = { Coins="guid", SpentCoins="guid", OwnedDecorations="asset",
         OwnedClothing="asset" }
     local received, sent, nextPoll, nextHide, warned
+    local refresh
     function P.reset()
+        refresh = {}
         received, sent, nextPoll, nextHide, warned = {}, {}, 0, 0, {}
     end
     P.reset()
@@ -88,6 +90,14 @@ return function(api)
         local result = inspect(save,field)
         assert(result and #result.values == #values,"write not confirmed")
         for id in pairs(keys) do assert(result.keys[id],"lost existing entry") end
+        if fields[field] == "asset" then
+            for i=count+1,#values do
+                local id = api.path(values[i])
+                assert(result.keys[id],"purchase missing after write")
+                api.log("purchase confirmed %s %s",field,id)
+            end
+            refresh[field] = { tries=0, done={} }
+        end
         data.keys = result.keys
         api.log("progress %s count %d -> %d", field, count, #values)
     end
@@ -120,6 +130,58 @@ return function(api)
             end
         end)
     end
+    -- A save write does not run the local shop's UI update. Resolve only
+    -- named, parameterless refresh methods, never purchase/equip handlers.
+    local panels = {
+        OwnedDecorations={"UI_PlayerHUD_C","UI_DecorationEditor_V3_C","UI_ShopBASE_C"},
+        OwnedClothing={"UI_PlayerHUD_C","UI_ClothingSelect_C","UI_ShopBASE_C"}
+    }
+    local function updatePanel(widget, class, field, job)
+        if not api.valid(widget) or not widget:IsVisible() then return end
+        local key = api.path(widget)
+        if job.done[key] then return end
+        local methods, candidates = {}, {}
+        widget:GetClass():ForEachFunction(function(fn)
+            local name = fn:GetFName():ToString()
+            local normalized = name:lower():gsub("[ _]","")
+            if normalized:find("refresh") or normalized:find("inventory") or
+               normalized:find("owned") or normalized:find("populate") then
+                candidates[#candidates+1]=name
+                local empty = true
+                fn:ForEachProperty(function() empty=false; return true end)
+                if empty then methods[normalized]=name end
+            end
+        end)
+        job.done[key] = true
+        local specific = field=="OwnedClothing" and "refreshclothing" or "refreshdecorations"
+        local choices = {specific, "refresh"..field:lower(), "refreshinventory", "refreshitemlist", "refreshitems"}
+        if class ~= "UI_PlayerHUD_C" then choices[#choices+1]="refresh" end
+        for _,choice in ipairs(choices) do
+            local name = methods[choice]
+            if name then
+                widget[name](widget)
+                api.log("purchase refreshed %s.%s",class,name)
+                return
+            end
+        end
+        api.log("purchase panel %s candidates [%s]",class,table.concat(candidates,", "))
+    end
+
+    local function refreshPurchases()
+        for field,job in pairs(refresh) do
+            job.tries=job.tries+1
+            if job.tries==1 or job.tries==4 or job.tries==12 then
+                for _,class in ipairs(panels[field]) do
+                    for _,widget in ipairs(FindAllOf(class) or {}) do
+                        local ok,err=pcall(updatePanel,widget,class,field,job)
+                        if not ok then warn(class,err) end
+                    end
+                end
+            end
+            if job.tries>=12 then refresh[field]=nil end
+        end
+    end
+
     local function poll(now)
         if now < nextPoll then return end
         nextPoll = now + 0.5
@@ -128,6 +190,7 @@ return function(api)
         local save = gi.CurrentUserSave
         if not api.valid(save) then return end
         pcall(describe, save, "Save_User")
+        if next(refresh) then refreshPurchases() end
         local coins = {}
         local spent = inspect(save, "SpentCoins")
         if not spent then return warn("SpentCoins","save field missing") end
