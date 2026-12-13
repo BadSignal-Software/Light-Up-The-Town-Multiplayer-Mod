@@ -7,7 +7,7 @@
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
-> ✅ **BUILD UPDATE:** The most recent build is **stable and fully playable**! Major sync bugs—including main light and decoration syncing—have been resolved. While the mod is still in active Beta development, you can jump in and play with friends right now.
+> ✅ **BUILD UPDATE:** The most recent build is **stable and fully playable**! Major sync bugs—including main light and decoration syncing—have been resolved. While the mod is still in active Beta development, you can jump in and play with friends right now, although some features are missing.
 
 ---
 
