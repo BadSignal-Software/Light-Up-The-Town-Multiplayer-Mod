@@ -1,4 +1,4 @@
--- LUTTNet v0.11.3 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.11.4 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -2035,8 +2035,12 @@ local progress = require("progress")({
 local pauseProgress = io.open(BASE .. "pause_progress.txt", "r")
 if pauseProgress then pauseProgress:close(); log("progress paused for this session") end
 
+local coats = require("coats")({
+    valid=isvalid, safe=safeProxy, asset=findObj, path=objPath, send=send, log=log
+})
 local travel = { map = "-", peer = "-" }
 function travel.reset()
+    coats.reset()
     joinExisting = {}
     progress.reset()
     remove_puppet()
@@ -2087,6 +2091,7 @@ local function handle(line)
         return
     end
     if kind ~= "HELLO" and kind ~= "BYE" and (travel.map == "-" or travel.map ~= travel.peer) then return end
+    if kind == "COAT" then coats.receive(f); return end
     if kind == "OWN" then
         if not pauseProgress then progress.receive(f[1],f[2]) end
         return
@@ -2295,6 +2300,7 @@ on_tick = function()
         verify_placements()
         apply_adjustments()
         update_puppet()
+        if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet) end
     end)
     if not ok and tostring(err) ~= lastErr then lastErr = tostring(err); log("tick error: %s", lastErr) end
 end
@@ -2302,4 +2308,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.11.3 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.11.4 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
