@@ -1,4 +1,4 @@
--- LUTTNet v0.11.1 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.11.2 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -947,8 +947,12 @@ end
 
 -- Remote updates are queued: cables are held briefly so rapid edits collapse into one change,
 -- and a decoration waits for its parent to exist before it is created.
-local function queue_upsert(f)
+local joinExisting = {}
+local function queue_upsert(f, initial)
     local g = f[1]
+    -- A peer's saved pose is not a live edit. Never tear down an existing
+    -- cable chain, undo a local deletion or replace a queued edit on join.
+    if initial and (joinExisting[g] or lastCore[g] or gone[g] or pending[g]) then return end
     gone[g] = nil
     if checks[g] and checks[g].swing then
         if similar(lastCore[g], table.concat(f, "\t", 1, 19)) then return end
@@ -971,7 +975,7 @@ local function queue_upsert(f)
         f[18]:find("/Cables/StringLights/", 1, true) and anchored(f[20], f)
         and (not cache[g] or curve_upgrade(cache[g], f))
     if f[21] == "throw" then f[21] = nil end
-    pending[g] = { f=f, thrown=thrown, due=now + (thrown and 0.15 or (isCable and 0.7 or 0)),
+    pending[g] = { f=f, initial=initial, thrown=thrown, due=now + (thrown and 0.15 or (isCable and 0.7 or 0)),
                    giveup=old and old.giveup or (now + 3.0) }
 end
 
@@ -979,7 +983,10 @@ local function process_pending(maxN)
     local now, done = os.clock(), 0
     for g, p in pairs(pending) do
         if done >= maxN then break end
-        if now >= p.due then
+        -- The peer can send INIT before our own snapshot populates lastCore.
+        if p.initial and (joinExisting[g] or lastCore[g] or gone[g]) then
+            pending[g] = nil
+        elseif now >= p.due then
             -- v0.10.2: a parent the other player already deleted (e.g. the temporary start piece of a string) will never
             -- arrive, so don't wait the full timeout for it: that made placed lights show up 6-7 seconds late.
             local par = p.f[17]
@@ -1209,10 +1216,11 @@ local function install_hooks()
 end
 
 ---------------------------------------------------------------- snapshot on connect
-local function snapshot()
+local function snapshot(initial)
+    if initial then joinExisting = {} end
     verify_placements(true)  -- restore any active swing before reading the manager
     local mgr = getMgr()
-    if not mgr then return log("snapshot skipped: no manager") end
+    if not mgr then return false end
     local heldStr = held_guid()
 
     local entries = {}
@@ -1220,6 +1228,7 @@ local function snapshot()
         mgr.MasterDecorationList:ForEach(function(k, v)
             pcall(function()
                 local g = guidStr(k:get())
+                if initial then joinExisting[g] = true end
                 if g == heldStr then
                     deferredHeld = g
                     return
@@ -1235,7 +1244,7 @@ local function snapshot()
             end)
         end)
     end)
-    if not ok then log("snapshot error: %s", tostring(err)) end
+    if not ok then log("snapshot error: %s", tostring(err)); return false end
     local duplicates = prop_duplicates(entries)
     for i=#entries,1,-1 do
         if duplicates[entries[i].g] then table.remove(entries,i) end
@@ -1257,7 +1266,7 @@ local function snapshot()
             end
         end
         lastCore[g], cache[g] = core, fields
-        e.parent, e.line = fields[17], "U\t" .. table.concat(fields, "\t")
+        e.parent, e.line = fields[17], (initial and "INIT\t" or "U\t") .. table.concat(fields, "\t")
     end
     local function depth(e, d)
         local par = byG[e.parent]
@@ -1271,6 +1280,7 @@ local function snapshot()
     end)
     for _, e in ipairs(entries) do send(e.line) end
     log("snapshot: sent %d decorations", #entries)
+    return true
 end
 
 ---------------------------------------------------------------- held item: crash breadcrumbs
@@ -2006,6 +2016,7 @@ if pauseProgress then pauseProgress:close(); log("progress paused for this sessi
 
 local travel = { map = "-", peer = "-" }
 function travel.reset()
+    joinExisting = {}
     progress.reset()
     remove_puppet()
     reset_throws()
@@ -2038,8 +2049,7 @@ function travel.tick()
     end
     if connected and key ~= "-" and key == travel.peer and not travel.ready
         and os.clock() - connectedAt >= CFG.puppet_delay then
-        snapshot()
-        travel.ready = true
+        travel.ready = snapshot(true)
     end
 end
 
@@ -2060,7 +2070,8 @@ local function handle(line)
         if not pauseProgress then progress.receive(f[1],f[2]) end
         return
     end
-    if kind == "U" then if CFG.enable_decorations then queue_upsert(f) end
+    if kind == "U" or kind == "INIT" then
+        if CFG.enable_decorations then queue_upsert(f, kind == "INIT") end
     elseif kind == "D" then if CFG.enable_decorations then apply_destroy(f[1]) end
     elseif kind == "ACK" and f[1] and f[2] then log("peer placement %s: %s", f[1], f[2])
     elseif kind == "T" then receive_throw(f)
@@ -2259,7 +2270,7 @@ on_tick = function()
         if not pauseProgress then progress.tick(now) end
         if tick % 3 == 0 then send_position(); flush_dirty() end
         observe_throw()
-        process_pending(2)
+        process_pending(1)
         verify_placements()
         apply_adjustments()
         update_puppet()
@@ -2270,4 +2281,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.11.1 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.11.2 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
