@@ -3,11 +3,11 @@
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
 [![Version](https://img.shields.io/badge/Version-v1.0.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
-[![Build Stability](https://img.shields.io/badge/Current%20Build-Stable%20%20-green)](#)
+[![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
-> ✅ **BUILD UPDATE:** The most recent build is **stable and fully playable**! Major sync bugs—including main light and decoration syncing—have been resolved. While the mod is still in active Beta development, you can jump in and play with friends right now, although some features are missing.
+> ⚠️ **BUILD NOTE:** Even though this is our most stable and playable version yet, **you may still experience occasional crashes** from time to time. Right now, our main focus is rolling out all of our planned multiplayer features—once those are in place, we will do a dedicated stability and crash-fix pass near the end of development!
 
 ---
 
@@ -15,8 +15,8 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 **Lutt-Net** brings seamless multiplayer functionality to *Light Up The Town*, allowing you and your friends to decorate and light up the town together.
 
-- **Current focus:** Integrating support for the new **custom outfits** added in the game's latest update, alongside extra decoration syncing.
-- **Newest additions:** Major stability overhaul, working main light sync, decoration sync, and custom player animations.
+- **Current focus:** Expanding multiplayer sync to cover custom outfits, host save states, cutscenes, NPC dialogue, shop purchases, and improved held-light physics.
+- **What's currently working:** Coin collection/spending sync, core multiplayer movement/animations, main light sync, and basic decoration sync.
 - **Mod Manager:** ‼️ This mod comes with a mod manager, which is a required dependency. ‼️
 
 Found a bug or have an idea? Please [open an issue](../../issues) on this repository to help us improve the mod!
@@ -36,7 +36,7 @@ Found a bug or have an idea? Please [open an issue](../../issues) on this reposi
 
 - **Current version:** `v1.0.0`
 - **Development phase:** Beta Development
-- **Build stability:** Stable & Playable
+- **Build stability:** Most stable build yet (occasional crashes may still occur while new features are added)
 - **Core architecture:** UE4SS injection + Python bridge (`bridge.py`)
 
 ---
@@ -118,18 +118,27 @@ Until then, pick one of the following methods to play with people outside your l
 
 ---
 
-## 🗺️ Roadmap & Future Improvements
+## 🗺️ Roadmap & Upcoming Features
 
+### ✅ Completed
 - [x] Super easy installation
-- [x] Stability fixes and sync optimization
-- [x] Main light sync
-- [x] Decoration sync
-- [ ] **Support for new custom outfits** (from the latest game update)
-- [ ] Extra decoration sync (tinsel, baubles)
-- [ ] Shared coin balance
-- [ ] Shared decoration & clothes unlocks
-- [ ] In-game GUI
-- [ ] Automated room code system (no command line required)
+- [x] Basic light & decoration sync
+- [x] Shared coin balance sync (collecting & spending coins)
+
+### 🚧 Primary Feature Checklist (In Progress)
+- [ ] **Custom Outfits Sync:** Sync the new custom outfits update across players so the host and peers can see each other's customized characters.
+- [ ] **Host Save & Primary World State:** Make the host's save and decorations the primary world state when a friend joins—preventing local decorations from overlapping and ensuring joining players load directly into the host's map setup.
+- [ ] **Cross-Map Catch-Up Sync:** Sync decorations placed on newly unlocked maps while another player is AFK or on a different map, so everything loads in properly once they travel to that area.
+- [ ] **Shop & Purchased Items Sync:** Sync items bought by one player (such as different colored lights and clothing store items) to all other players in the session.
+- [ ] **Cutscene & Dialogue Sync:** Sync in-game cutscenes (e.g., walking into the antique store) and NPC interactions/voicelines (e.g., talking to Chuck on the tutorial house) for everyone.
+- [ ] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
+- [ ] **Improved Light Physics & Hand Sway:** Better physics for string lights, including dynamic movement/sway when holding lights in your hand.
+- [ ] **Extra Decoration Sync:** Full support for smaller details like tinsel and baubles.
+
+### 🔮 Future Quality-of-Life & Polish
+- [ ] **In-Game GUI:** Native menu for hosting and joining sessions.
+- [ ] **Automated Room Code System:** Connect with friends using simple room codes (no command line or port forwarding required).
+- [ ] **Final Crash & Stability Pass:** Dedicated bug-fixing and optimization pass once all core features above are implemented.
 
 ---
 
