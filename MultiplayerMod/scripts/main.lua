@@ -1,4 +1,4 @@
--- LUTTNet v0.10.10 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.11 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -40,6 +40,7 @@ local CFG = {
 }
 
 local MGR = "/Game/Blueprints/DecorationManager/BP_DecorationManager.BP_DecorationManager_C"
+local PROP = "/Game/Blueprints/Decorations/Props/BP_Decoration_Prop.BP_Decoration_Prop_C"
 
 -- Struct_DecorationSaveInfo field names (taken from StructDump.txt)
 local F = {
@@ -209,6 +210,7 @@ local function build_info(f)
         [F.parent] = parseGuid(f[17] or "0:0:0:0"),
     }
     local style = findObj(f[18])
+    if f[2] == PROP and not style then return nil, "prop style not found: " .. tostring(f[18]) end
     if style then info[F.style] = style end
     if CFG.send_particles and f[20] and f[20] ~= "-" then
         info[F.part] = decode_curve(f[20])
@@ -234,6 +236,9 @@ local function similar(a, b)
     if #fa ~= #fb then return false end
     if fa[1] ~= fb[1] or fa[2] ~= fb[2] or fa[17] ~= fb[17] or fa[18] ~= fb[18] or fa[19] ~= fb[19] then return false end
     local function close(i, tol) return math.abs((tonumber(fa[i]) or 0) - (tonumber(fb[i]) or 0)) <= tol end
+    if fa[2] == PROP then
+        for i=10,12 do if not close(i, 0.002) then return false end end
+    end
     for i = 3, 6 do if not close(i, 0.01) then return false end end    -- rotation
     for i = 7, 9 do if not close(i, 1.0) then return false end end     -- translation
     for i = 13, 15 do if not close(i, 1.0) then return false end end   -- end location
@@ -443,9 +448,41 @@ local function apply_adjustments()
     end
 end
 local cache = {}
+-- Props are registered before impact. A new entry can appear without a
+-- separate UpdateDecorationInfo event. Only retain plain data between ticks.
+local propWatch = { due=0, untilTime=0, staged={} }
+local function watch_props()
+    if not connected or applying or not CFG.enable_decorations then return end
+    local now = os.clock()
+    propWatch.due = math.min(propWatch.due, now+0.15)
+    propWatch.untilTime = now+3
+end
+
+local function placed_prop(info, f)
+    if not f[18] or f[18] == "-" then return false end
+    local actor = info[F.actor]
+    local finalized
+    if actor and actor:IsValid() then
+        pcall(function() finalized = actor.AttachmentFinalized end)
+        if finalized == false then return false end
+    end
+    if tonumber(f[7]) == 0 and tonumber(f[8]) == 0 and tonumber(f[9]) == 0 then
+        -- The save record can lag behind a world hit. Use the actor's world
+        -- transform only when the Blueprint explicitly confirmed attachment.
+        if not finalized then return false end
+        local t = actor:GetTransform()
+        local r, p, s = t.Rotation, t.Translation, t.Scale3D
+        if p.X == 0 and p.Y == 0 and p.Z == 0 then return false end
+        f[3], f[4], f[5], f[6] = num(r.X), num(r.Y), num(r.Z), num(r.W)
+        f[7], f[8], f[9] = num(p.X), num(p.Y), num(p.Z)
+        f[10], f[11], f[12] = num(s.X), num(s.Y), num(s.Z)
+    end
+    return true
+end
 local dirty, refreshing, deferredHeld = {}, {}, nil
 local function cancel_local_read(g)
     dirty[g], refreshing[g] = nil, nil
+    propWatch.staged[g] = nil
     if deferredHeld == g then deferredHeld = nil end
 end
 local pending = {}   -- guid -> { f = fields, due = clock, giveup = clock } waiting to be applied
@@ -667,7 +704,17 @@ local function verify_placements(finish, onlyGuid)
         -- Stay outside MasterDecorationList iteration and never overwrite a
         -- local placement or a more recent edit with an old network message.
         local f = p.f
-        if status == "spawned" and CFG.send_particles and cache[g] == f and f.received
+        if status == "spawned" and f[2] == PROP and cache[g] == f and f.received then
+            -- Report the live actor pivot after the adjustment pass. A parent
+            -- may offset it, so never push the actor away from its attachment.
+            status = "prop-spawned"
+            pcall(function()
+                local pos = actors[g]:K2_GetActorLocation()
+                local d = math.sqrt((pos.X-tonumber(f[7]))^2 + (pos.Y-tonumber(f[8]))^2 +
+                                    (pos.Z-tonumber(f[9]))^2)
+                status = string.format("prop-spawned %s (pivot offset %.1f)", short(f[18]), d)
+            end)
+        elseif status == "spawned" and CFG.send_particles and cache[g] == f and f.received
             and f[2]:find("Cable", 1, true) and f[21] ~= "approx" and anchored(f[20], f) then
             applying = true
             local read, result = pcall(check_cable_shape, actors[g], p, finish)
@@ -705,6 +752,11 @@ local function apply_upsert(f, repair)
     if not mgr then return log("upsert dropped: no decoration manager (not in a level?)") end
     local g = f[1]
     local core = table.concat(f, "\t", 1, 19)
+    -- Avoid removing a working prop if the replacement style is unavailable.
+    if f[2] == PROP and not findObj(f[18]) then
+        log("prop %s: missing style %s", g, tostring(f[18]))
+        return
+    end
     -- Older peers may send stale hand particles or no shape at all.
     if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         f[20], f[21] = fallback_curve(f), "approx"
@@ -748,7 +800,7 @@ local function apply_upsert(f, repair)
     suppress[g] = os.clock() + 2.0
 
 
-    log("<- U %s %s", g, short(f[2]))
+    log("<- U %s %s", g, short(f[2] == PROP and f[18] or f[2]))
     return true
 end
 
@@ -838,10 +890,11 @@ local function mark_dirty(self, guidP, deleting)
     if applying then return end
     local ok, g = pcall(function() return guidStr(guidP:get()) end)
     if not ok then return end
-    if is_bulk(g) then return end
-    -- A player may cut a landing string during the normal echo suppression
-    -- window. Let flush_dirty confirm it was removed before sending D.
-    local cutting = deleting == true and checks[g] and checks[g].swing
+    local removingProp = deleting == true and cache[g] and cache[g][2] == PROP
+    if not removingProp and is_bulk(g) then return end
+    -- Allow an immediate cut during the normal echo suppression window.
+    -- flush_dirty still confirms that the entry is actually gone.
+    local cutting = removingProp or (deleting == true and checks[g] and checks[g].swing)
     local sup = suppress[g]
     if sup and os.clock() < sup and not cutting then return end
     dirty[g] = os.clock()
@@ -895,8 +948,9 @@ local function refresh_cable(actor, g)
 end
 
 local function flush_dirty()
-    if next(dirty) == nil and not deferredHeld then return end
     local now = os.clock()
+    local scan = connected and CFG.enable_decorations and now >= propWatch.due
+    if not scan and next(dirty) == nil and not deferredHeld then return end
     local held = held_guid()
     if deferredHeld and deferredHeld ~= held then
         dirty[deferredHeld] = dirty[deferredHeld] or now
@@ -906,21 +960,38 @@ local function flush_dirty()
     for g, t in pairs(dirty) do
         if now - t >= 0.25 then ready[g] = true end
     end
-    if not next(ready) then return end
+    if not scan and not next(ready) then return end
     local mgr = getMgr()
     if not mgr then return end
+    if scan then propWatch.due = now + (now < propWatch.untilTime and 0.25 or 2) end
 
     local found, present = {}, {}
     local ok, err = pcall(function()
         mgr.MasterDecorationList:ForEach(function(k, v)
             local g = guidStr(k:get())
             if g ~= held then present[g] = true end
-            if not ready[g] then return end
+            local discover = scan and not cache[g] and not pending[g] and not gone[g]
+                and g ~= held and g ~= ZERO_GUID and not (suppress[g] and now < suppress[g])
+            if not ready[g] and not discover then return end
             local read, reason = pcall(function()
                 local info = v:get()
+                if not ready[g] and objPath(info[F.class]) ~= PROP then return end
                 local core = core_of(info, g)
                 local f = split_tab(core)
-                if g == held and f[2]:find("Cable", 1, true) then
+                if f[2] == PROP then
+                    -- A reload can already have a GUID and an actor. Neither
+                    -- makes it a placed decoration. Wait for a stable record.
+                    if g == held or g == ZERO_GUID or pending[g] or not placed_prop(info, f) then
+                        ready[g], dirty[g], propWatch.staged[g] = nil, nil, nil
+                        return
+                    end
+                    core = table.concat(f, "\t")
+                    if not cache[g] and not similar(propWatch.staged[g], core) then
+                        propWatch.staged[g], dirty[g], ready[g] = core, now, nil
+                        return
+                    end
+                    ready[g], propWatch.staged[g] = true, nil
+                elseif g == held and f[2]:find("Cable", 1, true) then
                     deferredHeld = g
                     return
                 end
@@ -953,7 +1024,7 @@ local function flush_dirty()
     if not ok then return log("flush error: %s", tostring(err)) end
 
     for g in pairs(ready) do
-        dirty[g] = nil
+        dirty[g], propWatch.staged[g] = nil, nil
         local e, retry = found[g], refreshing[g]
         refreshing[g] = nil
         if e then
@@ -976,7 +1047,7 @@ local function flush_dirty()
                         and f[18]:find("/Cables/StringLights/", 1, true)
                         and f[21] == nil and anchored(f[20], f)
                     send(lastLine[g] .. (thrown and "\tthrow" or ""))
-                    vlog("-> U %s %s", g, short(f[2]))
+                    vlog("-> U %s %s", g, short(f[2] == PROP and f[18] or f[2]))
                 end
             end
         elseif not present[g] and g ~= held and lastCore[g] then
@@ -993,6 +1064,8 @@ local hooked = {}
 local function install_hooks()
     local want = {
         UpdateDecorationInfo = mark_dirty,
+        SpawnAndRegisterDecorationV2 = watch_props, -- signal only, no native parameters read
+        UpdateDecorationStyle = mark_dirty,
         DestroyDecoration    = function(self, guidP) mark_dirty(self, guidP, true) end,
         SwapDecoration       = mark_dirty,
         AddDecUserAdjustment = mark_dirty,
@@ -1025,6 +1098,7 @@ local function snapshot()
                 local info = v:get()
                 local core = core_of(info, g)
                 local fields = capture(info, core)
+                if fields[2] == PROP and (g == ZERO_GUID or not placed_prop(info, fields)) then return end
                 if not cache[g] and hand_preview(fields, getPawn()) then return end
                 if fields[7] == "0.000" and fields[8] == "0.000" and fields[9] == "0.000"
                     and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then return end
@@ -1185,6 +1259,7 @@ local function observe_throw()
         throws.waiting = nil
         if not throws.sent or now - throws.sent > 0.15 then
             throws.sent = now
+            watch_props()
             send(string.format("T\t%d\t%.3f", index or 1, tonumber(rate) or 1))
             vlog("-> throw %s", throws.names[index or 1])
         end
@@ -1785,6 +1860,7 @@ local function handle(line)
         connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected"); snapshot()
     elseif kind == "BYE" then
         reset_throws()
+        propWatch = { due=0, untilTime=0, staged={} }
         verify_placements(true)
         checks, pending = {}, {}
         connected = false; heldWanted = nil; heldKey = "-"; remove_puppet(); log("peer disconnected")
@@ -1975,4 +2051,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.10 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.11 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
