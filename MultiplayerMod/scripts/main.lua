@@ -1,4 +1,4 @@
--- LUTTNet v0.10.11 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.12 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -311,9 +311,79 @@ local function fallback_curve(f, placer)
     return table.concat(parts, "|")
 end
 
+-- The saved actor scale and the rendered mesh's world scale can differ.
+-- A prop style may also choose a random mesh when loaded on each PC.
+-- Only allow known icicle variants, never an arbitrary peer-supplied path.
+local iceStyle = "/Game/Blueprints/Decorations/Props/Icicles/DS_Prop_Icicles.DS_Prop_Icicles"
+local iceMeshes = {}
+for _, name in ipairs({"Icicle1Fix","Icicle2Fix","Icicle3Fix","SM_Icicles01","SM_Icicles03"}) do
+    local dir = name:sub(1,3) == "SM_" and "/Game/ChristmasTown/Meshes/" or
+        "/Game/Blueprints/Decorations/Props/Icicles/"
+    iceMeshes[name] = dir .. name .. "." .. name
+end
+
+local function prop_scale(x,y,z)
+    x,y,z = tonumber(x),tonumber(y),tonumber(z)
+    local function valid(n) return n and math.abs(n) >= 0.01 and math.abs(n) <= 20 end
+    if valid(x) and valid(y) and valid(z) then return {X=x,Y=y,Z=z} end
+end
+
+local function prop_visual(actor, style)
+    if not actor or not actor:IsValid() then return end
+    local mesh = actor.DecStaticMesh
+    if not mesh or not mesh:IsValid() then return end
+    local v = mesh:K2_GetComponentScale()
+    if not prop_scale(v.X,v.Y,v.Z) then return end
+    local id = "-"
+    if style == iceStyle then
+        local path = objPath(mesh.StaticMesh)
+        if iceMeshes[short(path)] == path then id = short(path) end
+    end
+    return string.format("mesh:%.4f,%.4f,%.4f:%s",v.X,v.Y,v.Z,id)
+end
+
+local function match_prop(actor, f)
+    local x,y,z,id = (f[21] or ""):match("^mesh:([%d%.%-]+),([%d%.%-]+),([%d%.%-]+):([%w_%-]+)$")
+    local target = prop_scale(x,y,z)
+    local mesh = actor.DecStaticMesh
+    local visible = target and mesh and mesh:IsValid()
+    if not visible then target = prop_scale(f[10],f[11],f[12]) end
+    if not target then return "scale-unavailable" end
+    local variant = ""
+    if visible and f[18] == iceStyle and iceMeshes[id] then
+        local path = iceMeshes[id]
+        if objPath(mesh.StaticMesh) ~= path then
+            local asset = findObj(path)
+            if asset and asset:IsValid() and asset:GetClass():GetFName():ToString() == "StaticMesh" then
+                mesh:SetStaticMesh(asset)
+            end
+        end
+        variant = objPath(mesh.StaticMesh) == path and (" "..id) or " variant-mismatch"
+    end
+    local function read()
+        if visible then return mesh:K2_GetComponentScale() end
+        return actor:GetActorScale3D()
+    end
+    local function matches(v)
+        return math.max(math.abs(v.X-target.X), math.abs(v.Y-target.Y), math.abs(v.Z-target.Z)) < 0.002
+    end
+    local v = read()
+    local changed = not matches(v)
+    if changed then
+        if visible then mesh:SetWorldScale3D(target) else actor:SetActorScale3D(target) end
+        v = read()
+    end
+    local result = not matches(v) and "mismatch" or (changed and "corrected" or "matched")
+    return string.format("%s-scale-%s %.3f/%.3f%s",visible and "mesh" or "actor",result,v.X,target.X,variant)
+end
+
 local function capture(info, core, fresh)
     local f = split_tab(core)
     f[20] = particles(info)
+    if f[2] == PROP then
+        local ok, visual = pcall(prop_visual, info[F.actor], f[18])
+        if ok then f[21] = visual end
+    end
     if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         local ok, live, reason = pcall(live_curve, info)
         if ok and anchored(live, f) then
@@ -386,13 +456,20 @@ local variant, cloneCount = 1, 0
 local postPlan = {}      -- guid -> variant index to run after the decoration exists
 local lastLine, lastTouched = {}, nil   -- guid -> last serialized line; most recently sent guid
 
-local function queue_adj(g, str)
+local function queue_adj(g, str, fields)
     local list = {}
     for item in (str or "-"):gmatch("[^|]+") do
         local t, fl, b, i, x, y, z, v = item:match("^(%-?%d+):(%-?[%d%.]+):(%d):(%-?%d+):(%-?[%d%.]+):(%-?[%d%.]+):(%-?[%d%.]+):(%d)$")
         if t then
             list[#list + 1] = { type = tonumber(t), float = tonumber(fl), bool = b == "1", int = tonumber(i),
                                 x = tonumber(x), y = tonumber(y), z = tonumber(z), valid = v == "1" }
+        end
+    end
+    if fields and fields[2] == PROP then
+        for _,en in ipairs(list) do
+            if en.type == 1 and en.float == 0 and tonumber(fields[10]) and tonumber(fields[10]) > 0 then
+                en.float = tonumber(fields[10])
+            end
         end
     end
     if #list > 0 or postPlan[g] or #CFG.post_create > 0 then adjQueue[g] = { list = list, due = os.clock() + 0.3, tries = 0 } end
@@ -448,6 +525,30 @@ local function apply_adjustments()
     end
 end
 local cache = {}
+-- A throw can register two GUIDs at the exact same transform. Only omit
+-- the zeroed preview if there is a sized twin and nothing depends on it.
+local function prop_duplicates(entries)
+    local sized, zero, parents, skip = {}, {}, {}, {}
+    local empty = "1:0.0000:0:0:0.000:0.000:0.000:1|2:0.0000:0:0:0.000:0.000:0.000:1"
+    local function inspect(f, candidate)
+        if f[17] then parents[f[17]] = true end
+        if f[2] ~= PROP then return end
+        local key = table.concat(f,"\t",2,18)
+        if candidate and f[19] == empty and not cache[f[1]] then
+            zero[f[1]] = key
+        elseif (tonumber(f[19]:match("^1:([%d%.]+):")) or 0) > 0 then
+            sized[key] = true
+        end
+    end
+    for _,e in pairs(entries) do inspect(e.fields,true) end
+    if next(zero) then
+        for _,f in pairs(cache) do inspect(f,false) end
+        for g,key in pairs(zero) do
+            if sized[key] and not parents[g] then skip[g] = true end
+        end
+    end
+    return skip
+end
 -- Props are registered before impact. A new entry can appear without a
 -- separate UpdateDecorationInfo event. Only retain plain data between ticks.
 local propWatch = { due=0, untilTime=0, staged={} }
@@ -714,6 +815,15 @@ local function verify_placements(finish, onlyGuid)
                                     (pos.Z-tonumber(f[9]))^2)
                 status = string.format("prop-spawned %s (pivot offset %.1f)", short(f[18]), d)
             end)
+            applying = true
+            local measured, result = pcall(match_prop, actors[g], f)
+            applying = false
+            status = status .. " " .. (measured and result or "scale-unavailable")
+            if not measured then vlog("prop scale %s: %s", g, tostring(result)) end
+            if not p.scaleChecked and f[21] and (not measured or result:find("corrected",1,true)
+                or result:find("mismatch",1,true) or not result:find("mesh-scale",1,true)) then
+                p.scaleChecked, status = true, "recheck"
+            end
         elseif status == "spawned" and CFG.send_particles and cache[g] == f and f.received
             and f[2]:find("Cable", 1, true) and f[21] ~= "approx" and anchored(f[20], f) then
             applying = true
@@ -761,7 +871,15 @@ local function apply_upsert(f, repair)
     if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         f[20], f[21] = fallback_curve(f), "approx"
     end
-    if not repair and similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then return true end
+    if not repair and similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then
+        -- Recheck an existing remote mesh on F6 or a visual-only change.
+        -- Never take ownership of a local prop echoed by the other player.
+        if f[2] == PROP and cache[g] and cache[g].received then
+            f.received = true
+            cache[g] = f
+        end
+        return true
+    end
 
     local rebuilt = false
     applying = true
@@ -776,13 +894,16 @@ local function apply_upsert(f, repair)
         end
         if not create_from_fields(mgr, f) then return end
         rebuilt = true
-        queue_adj(g, f[19])
+        queue_adj(g, f[19], f)
         local until_ = os.clock() + 2.0
         suppress[g] = until_
         for _, cg in ipairs(kids) do
             suppress[cg] = until_
             local cf = cache[cg]
-            if cf then create_from_fields(mgr, cf); queue_adj(cg, cf[19]) end
+            if cf and create_from_fields(mgr, cf) then
+                queue_adj(cg, cf[19], cf)
+                if cf[2] == PROP and cf.received then checks[cg] = {f=cf,due=os.clock()+0.6} end
+            end
         end
         if #kids > 0 then log("rebuilt %d child decoration(s) of %s", #kids, g) end
     end)
@@ -970,7 +1091,9 @@ local function flush_dirty()
         mgr.MasterDecorationList:ForEach(function(k, v)
             local g = guidStr(k:get())
             if g ~= held then present[g] = true end
-            local discover = scan and not cache[g] and not pending[g] and not gone[g]
+            local old = cache[g]
+            local checkSize = old and old[2] == PROP and not old.received and now >= propWatch.untilTime
+            local discover = scan and (not old or checkSize) and not pending[g] and not gone[g]
                 and g ~= held and g ~= ZERO_GUID and not (suppress[g] and now < suppress[g])
             if not ready[g] and not discover then return end
             local read, reason = pcall(function()
@@ -1022,6 +1145,9 @@ local function flush_dirty()
         end)
     end)
     if not ok then return log("flush error: %s", tostring(err)) end
+    for g in pairs(prop_duplicates(found)) do
+        ready[g], dirty[g], propWatch.staged[g] = nil, nil, nil
+    end
 
     for g in pairs(ready) do
         dirty[g], propWatch.staged[g] = nil, nil
@@ -1034,7 +1160,8 @@ local function flush_dirty()
             if retry then
                 vlog("cable %s: after manager refresh: %s", g, f[21] or "captured")
             end
-            if not similar(lastCore[g], core) or (old and not old.received and curve_upgrade(old, f)) then
+            local resized = old and not old.received and f[2] == PROP and f[21] and f[21] ~= old[21]
+            if resized or not similar(lastCore[g], core) or (old and not old.received and curve_upgrade(old, f)) then
                 if e.actor and refresh_cable(e.actor, g) then
                     refreshing[g], dirty[g] = true, now
                 else
@@ -1107,6 +1234,10 @@ local function snapshot()
         end)
     end)
     if not ok then log("snapshot error: %s", tostring(err)) end
+    local duplicates = prop_duplicates(entries)
+    for i=#entries,1,-1 do
+        if duplicates[entries[i].g] then table.remove(entries,i) end
+    end
 
     -- send parents before children so the other side can attach them correctly
     local byG = {}
@@ -1118,6 +1249,7 @@ local function snapshot()
         local old = cache[g]
         if old and similar(lastCore[g], core) then
             fields.received = old.received
+            if old.received and fields[2] == PROP and old[21] then fields[21] = old[21] end
             if fields[21] == "approx" and anchored(old[20], fields) then
                 fields[20], fields[21] = old[20], old[21]
             end
@@ -1598,7 +1730,6 @@ end
 -- The heavier lookups (find the held actor, its mesh component, the mesh path) run once per pickup, not every
 -- tick, and every one of them is wrapped in a crash breadcrumb (see the top of the held-item section).
 local ACTOR_REF = "ActorRef_30_1628099C45F5C07BEFA560915FF694C4"   -- local-only actor field of the decoration save-info
-local heldCacheGuid, heldCacheActor = nil, nil
 local lastHeldKey, lastHeldAt = "", 0
 local SMC, SKC = nil, nil
 local lastIdent, lastDetectAt = nil, 0
@@ -1632,8 +1763,7 @@ local function find_held_actor(pawn)
 
     local g = nil
     pcall(function() g = guidStr(pawn.CurrentHeldDecoration) end)
-    if not g or g == ZERO_GUID then heldCacheGuid, heldCacheActor = nil, nil; return nil end
-    if g == heldCacheGuid and isvalid(heldCacheActor) then return heldCacheActor end
+    if not g or g == ZERO_GUID then return nil end
 
     local mgr = getMgr()
     if not mgr then return nil end
@@ -1646,7 +1776,7 @@ local function find_held_actor(pawn)
             end)
         end)
     end)
-    if isvalid(actor) then heldCacheGuid, heldCacheActor = g, actor; return actor end
+    if isvalid(actor) then return actor end
     return nil
 end
 
@@ -1862,7 +1992,7 @@ local function handle(line)
         reset_throws()
         propWatch = { due=0, untilTime=0, staged={} }
         verify_placements(true)
-        checks, pending = {}, {}
+        checks, pending, adjQueue = {}, {}, {}
         connected = false; heldWanted = nil; heldKey = "-"; remove_puppet(); log("peer disconnected")
     elseif kind == "H" then if CFG.sync_held_item and CFG.held_show then set_held_wanted(f) end
     end
@@ -2013,6 +2143,8 @@ on_tick = function()
     local now = os.clock()
     if now - lastTickAt < CFG.tick_ms / 1000 then return end
     lastTickAt = now
+    -- Never reuse a previous tick's pawn across respawn, travel or shutdown.
+    pawnCache = nil
     tick = tick + 1
     if tick == 1 then log("main loop running (game-thread tick); inbox = %s", CFG.in_file) end
     if tick % 15 == 0 then
@@ -2051,4 +2183,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.11 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.12 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
