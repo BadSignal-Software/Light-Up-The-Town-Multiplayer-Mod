@@ -1,4 +1,4 @@
--- LUTTNet v0.10.5 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.6 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -252,16 +252,17 @@ end
 -- Copy the world-space points immediately. UE4SS wrappers must not survive the call.
 local function live_curve(info)
     local actor = info[F.actor]
-    if not actor or not actor:IsValid() then return end
+    if not actor or not actor:IsValid() then return nil, "no actor" end
     local cls = StaticFindObject("/Script/CableComponent.CableComponent")
-    if not cls or not cls:IsValid() then return end
+    if not cls or not cls:IsValid() then return nil, "class missing" end
     local comp = actor:GetComponentByClass(cls)
-    if not comp or not comp:IsValid() then return end
+    if not comp or not comp:IsValid() then return nil, "component missing" end
     local points, parts = {}, {}
     comp:GetCableParticleLocations(points)
     for _, v in ipairs(points) do
         parts[#parts+1] = string.format("%.1f,%.1f,%.1f", v.X, v.Y, v.Z)
     end
+    if #parts == 0 then return nil, "empty particle output" end
     return table.concat(parts, "|")
 end
 
@@ -298,7 +299,7 @@ local function capture(info, core, fresh)
     local f = split_tab(core)
     f[20] = particles(info)
     if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
-        local ok, live = pcall(live_curve, info)
+        local ok, live, reason = pcall(live_curve, info)
         if ok and anchored(live, f) then
             f[20] = live
             if fresh then vlog("cable %s: using live particles", f[1]) end
@@ -311,7 +312,10 @@ local function capture(info, core, fresh)
                 end)
             end
             f[20], f[21] = fallback_curve(f, placer), "approx"
-            if fresh then vlog("cable %s: using approximate curve", f[1]) end
+            if fresh then
+                local why = ok and (reason or "endpoints differ") or tostring(live)
+                vlog("cable %s: approximate candidate (%s)", f[1], why)
+            end
         end
     end
     return f, "U\t" .. table.concat(f, "\t")
@@ -427,7 +431,12 @@ local function apply_adjustments()
         end
     end
 end
-local cache   = {}   -- guid -> last known fields (18 strings) of every decoration we know about
+local cache = {}
+local dirty, refreshing, deferredHeld = {}, {}, nil
+local function cancel_local_read(g)
+    dirty[g], refreshing[g] = nil, nil
+    if deferredHeld == g then deferredHeld = nil end
+end
 local pending = {}   -- guid -> { f = fields, due = clock, giveup = clock } waiting to be applied
 local gone = {}      -- guid -> true: the other player deleted it, so nothing should wait for it as a parent
 
@@ -517,6 +526,7 @@ local function apply_upsert(f)
     lastCore[g] = core
     f.received = true
     cache[g] = f
+    cancel_local_read(g)
     suppress[g] = os.clock() + 2.0
 
 
@@ -524,6 +534,7 @@ local function apply_upsert(f)
 end
 
 local function apply_destroy(g)
+    cancel_local_read(g)
     pending[g] = nil
     gone[g] = true
     local mgr = getMgr()
@@ -584,7 +595,6 @@ end
 -- violation inside UE4SS while one of our hook callbacks read a struct passed by the game.
 -- Now a hook only notes WHICH decoration (4 integers) changed; the real data is read a moment
 -- later, from the decoration manager's own list, outside the game's function call.
-local dirty = {}
 
 local function mark_dirty(self, guidP)
     if applying then return end
@@ -596,57 +606,119 @@ local function mark_dirty(self, guidP)
     dirty[g] = os.clock()
 end
 
-local function flush_dirty()
-    if next(dirty) == nil then return end
-    local now = os.clock()
-    local ready, any = {}, false
-    for g, t in pairs(dirty) do
-        if now - t >= 0.25 then ready[g] = true; any = true end
+-- While a string is being drawn its free end is still the player's hand.
+-- H/P already handle the puppet. Never persist that preview as a placed cable.
+local function held_guid()
+    local pawn = getPawn()
+    if not pawn then return nil end
+    local ok, g = pcall(function() return guidStr(pawn.CurrentHeldDecoration) end)
+    if ok then return g end
+end
+
+local function clean_parent(fields, present)
+    local par = fields[17]
+    if fields[2]:find("Cable", 1, true) and par ~= ZERO_GUID and
+        (par == fields[1] or not present[par]) then
+        fields[17] = ZERO_GUID
+        return true
     end
-    if not any then return end
-    for g in pairs(ready) do dirty[g] = nil end
+end
+
+-- The Blueprint reads the component's current world particles and writes them
+-- back to the manager. Only call it on the local finished actor, after ForEach.
+-- Never hold a pointer into the map across the call or between game ticks.
+local function refresh_cable(actor, g)
+    if not actor or applying then return false end
+    applying = true
+    local ok, err = pcall(function()
+        if not actor:IsValid() then error("invalid cable actor") end
+        actor:UpdateDecorationInfoInManager()
+    end)
+    applying = false
+    if not ok then log("cable %s: manager refresh failed: %s", g, tostring(err)) end
+    return ok
+end
+
+local function flush_dirty()
+    if next(dirty) == nil and not deferredHeld then return end
+    local now = os.clock()
+    local held = held_guid()
+    if deferredHeld and deferredHeld ~= held then
+        dirty[deferredHeld] = dirty[deferredHeld] or now
+        deferredHeld = nil
+    end
+    local ready = {}
+    for g, t in pairs(dirty) do
+        if now - t >= 0.25 then ready[g] = true end
+    end
+    if not next(ready) then return end
     local mgr = getMgr()
     if not mgr then return end
 
-    local found = {}
+    local found, present = {}, {}
     local ok, err = pcall(function()
         mgr.MasterDecorationList:ForEach(function(k, v)
-            pcall(function()
-                local g = guidStr(k:get())
-                if not ready[g] then return end
+            local g = guidStr(k:get())
+            if g ~= held then present[g] = true end
+            if not ready[g] then return end
+            local read, reason = pcall(function()
                 local info = v:get()
                 local core = core_of(info, g)
                 local f = split_tab(core)
-                -- Never transmit incomplete origin-state placement previews.
-                if not (f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
-                        and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000") then
-                    local fields, line = capture(info, core, true)
-                    found[g] = { core = core, fields = fields, line = line }
+                if g == held and f[2]:find("Cable", 1, true) then
+                    deferredHeld = g
+                    return
+                end
+                if f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
+                    and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000" then
+                    present[g] = nil
+                    return
+                end
+                local fields = capture(info, core, true)
+                local e = { fields = fields }
+                found[g] = e
+                if fields[21] == "approx" and held and connected and not refreshing[g]
+                    and not (cache[g] and cache[g].received) then
+                    e.actor = info[F.actor]
                 end
             end)
+            if not read then
+                -- A failed read must not be mistaken for a delete.
+                ready[g] = nil
+                cancel_local_read(g)
+                log("decoration read failed %s: %s", g, tostring(reason))
+            end
         end)
     end)
     if not ok then return log("flush error: %s", tostring(err)) end
 
     for g in pairs(ready) do
-        local e = found[g]
+        dirty[g] = nil
+        local e, retry = found[g], refreshing[g]
+        refreshing[g] = nil
         if e then
-            local old = cache[g]
-            if not similar(lastCore[g], e.core) or (old and not old.received and curve_upgrade(old, e.fields)) then
-                lastCore[g] = e.core
-                cache[g] = e.fields
-                -- One follow-up read even if the game never fires another hook.
-                if e.fields[21] == "approx" then
-                    dirty[g] = now + 0.25
-                end
-                lastLine[g] = e.line
-                lastTouched = g
-                send(e.line)
-                vlog("-> U %s %s", g, short(split_tab(e.core)[2]))
+            local f, old = e.fields, cache[g]
+            clean_parent(f, present)
+            local core = table.concat(f, "\t", 1, 19)
+            if retry then
+                vlog("cable %s: after manager refresh: %s", g, f[21] or "captured")
             end
-        elseif lastCore[g] then   -- only delete a decoration we have already advertised
-            lastCore[g] = nil
-            cache[g] = nil
+            if not similar(lastCore[g], core) or (old and not old.received and curve_upgrade(old, f)) then
+                if e.actor and refresh_cable(e.actor, g) then
+                    refreshing[g], dirty[g] = true, now
+                else
+                    gone[g] = nil
+                    lastCore[g], cache[g] = core, f
+                    if f[21] == "approx" then dirty[g] = now + 0.25 end
+                    lastLine[g] = "U\t" .. table.concat(f, "\t")
+                    lastTouched = g
+                    send(lastLine[g])
+                    vlog("-> U %s %s", g, short(f[2]))
+                end
+            end
+        elseif not present[g] and g ~= held and lastCore[g] then
+            lastCore[g], cache[g], lastLine[g] = nil, nil, nil
+            gone[g] = true
             send("D\t" .. g)
             vlog("-> D %s", g)
         end
@@ -674,28 +746,23 @@ end
 local function snapshot()
     local mgr = getMgr()
     if not mgr then return log("snapshot skipped: no manager") end
-    local heldStr = nil
-    local pawn = getPawn()
-    if pawn then pcall(function() heldStr = guidStr(pawn.CurrentHeldDecoration) end) end
+    local heldStr = held_guid()
 
     local entries = {}
     local ok, err = pcall(function()
         mgr.MasterDecorationList:ForEach(function(k, v)
             pcall(function()
                 local g = guidStr(k:get())
-                if g == heldStr then return end          -- don't send the item in the player's hand
+                if g == heldStr then
+                    deferredHeld = g
+                    return
+                end
                 local info = v:get()
                 local core = core_of(info, g)
-                local fields, line = capture(info, core)
-                local old = cache[g]
-                if old and similar(lastCore[g], core) and fields[21] == "approx" and anchored(old[20], fields) then
-                    -- F6 must not flatten a previously captured curve.
-                    fields[20], fields[21] = old[20], old[21]
-                    line = "U\t" .. table.concat(fields, "\t")
-                end
-                lastCore[g] = core
-                cache[g] = fields
-                entries[#entries + 1] = { g = g, parent = fields[17], line = line }
+                local fields = capture(info, core)
+                if fields[7] == "0.000" and fields[8] == "0.000" and fields[9] == "0.000"
+                    and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then return end
+                entries[#entries + 1] = { g = g, fields = fields }
             end)
         end)
     end)
@@ -704,6 +771,20 @@ local function snapshot()
     -- send parents before children so the other side can attach them correctly
     local byG = {}
     for _, e in ipairs(entries) do byG[e.g] = e end
+    for _, e in ipairs(entries) do
+        local g, fields = e.g, e.fields
+        clean_parent(fields, byG)
+        local core = table.concat(fields, "\t", 1, 19)
+        local old = cache[g]
+        if old and similar(lastCore[g], core) then
+            fields.received = old.received
+            if fields[21] == "approx" and anchored(old[20], fields) then
+                fields[20], fields[21] = old[20], old[21]
+            end
+        end
+        lastCore[g], cache[g] = core, fields
+        e.parent, e.line = fields[17], "U\t" .. table.concat(fields, "\t")
+    end
     local function depth(e, d)
         local par = byG[e.parent]
         if not par or d > 30 then return d end
@@ -1452,6 +1533,8 @@ local function dump_functions()
     local C = "/Game/Blueprints/Cables/BP_Decoration_Cable.BP_Decoration_Cable_C:"
     local D = "/Game/Blueprints/Decorations/BP_Decoration.BP_Decoration_C:"
     local targets = {
+        "/Script/CableComponent.CableComponent:GetCableParticleLocations",
+        "/Script/CableComponent.CableComponent", C:sub(1, -2),
         C .. "ApplySaveInfo", C .. "AttachToWorldHit", C .. "AttachtoEndSphere", C .. "SetAttachmentFinalized",
         C .. "SetCableAsleep", C .. "ForceSetAsleep", C .. "LoadBehavior", C .. "ChildAttached", C .. "SetUpFromDecorationInfo",
         C .. "ApplyDecorationSaveInfo", C .. "UpdateDecorationInfoInManager",
@@ -1533,4 +1616,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.5 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.6 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
