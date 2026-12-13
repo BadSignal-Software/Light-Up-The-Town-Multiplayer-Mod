@@ -233,10 +233,6 @@ local function similar(a, b)
     for i = 3, 6 do if not close(i, 0.01) then return false end end    -- rotation
     for i = 7, 9 do if not close(i, 1.0) then return false end end     -- translation
     for i = 13, 15 do if not close(i, 1.0) then return false end end   -- end location
-    -- An adjustment map can temporarily vanish while cables are being placed.
-    -- Do not treat differing scale/length as an edit by themselves (remote
-    -- reconstruction can normalise them), but do track those changes for
-    -- local-owned cables below.
     return true
 end
 
@@ -422,6 +418,8 @@ local function apply_upsert(f)
     applying = false
     if not ok or not rebuilt then
         log("upsert failed for %s: %s", g, tostring(e or "decoration was not created"))
+        -- If the old actor was destroyed, its cached state is no longer valid.
+        lastCore[g], cache[g] = nil, nil
         return
     end
     lastCore[g] = core
@@ -429,39 +427,9 @@ local function apply_upsert(f)
     suppress[g] = os.clock() + 2.0
 
     -- Apply particle positions to cable after creation (for physics/jiggle)
-    if CFG.send_particles and f[20] and f[20] ~= "-" then
-        pcall(function()
-            local mgr = getMgr()
-            if mgr then
-                mgr.MasterDecorationList:ForEach(function(k, v)
-                    pcall(function()
-                        if guidStr(k:get()) == g then
-                            local info = v:get()
-                            local actor = info[F.actor]
-                            if actor and actor:IsValid() and actor.GetCableParticleLocations then
-                                -- The particle positions are already in the save info,
-                                -- but we need to apply them to the cable component for physics
-                                local arr = {}
-                                for x, y, z in f[20]:gmatch("(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)") do
-                                    arr[#arr + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
-                                end
-                                -- Try to set the cable particle positions directly
-                                pcall(function()
-                                    actor:SetCableParticlePositions(arr)
-                                end)
-                                -- Also try to wake up physics
-                                pcall(function()
-                                    actor:ForceSetAsleep(false)
-                                    actor:SetCableAsleep(false)
-                                end)
-                                log("applied %d particle positions to cable %s for physics", #arr, g)
-                            end
-                        end
-                    end)
-                end)
-            end
-        end)
-    end
+    -- ParticlePositions is supplied in the save struct. Do not call guessed
+    -- native cable setters after reconstruction: the Blueprint dump does not
+    -- establish their signatures, and they can disturb cable attachment.
 
     log("<- U %s %s", g, short(f[2]))
 end
