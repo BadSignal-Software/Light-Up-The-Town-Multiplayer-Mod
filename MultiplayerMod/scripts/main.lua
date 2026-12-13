@@ -22,7 +22,7 @@ local CFG = {
     in_file        = BASE .. "luttnet_in.txt",
     puppet_class   = "/Game/Blueprints/BP_HolidayCharacter.BP_HolidayCharacter_C",
     send_particles = true,    -- cable shape; if applying a cable fails the mod retries without it
-    post_create    = { "LoadBehavior", "SetAttachmentFinalized", "ForceSetAsleep" },  -- extra game calls run on every remotely created decoration
+    post_create    = {},   -- avoid re-running placement/attachment logic on remotely restored decorations
     clone_offset   = 300,     -- how far (units) the F1 test clone is placed from the original
     sync_swap      = true,    -- replicate SwapDecoration (style/type change)
     enable_puppet      = true,   -- show the other player (set false to test if the puppet causes crashes)
@@ -365,8 +365,24 @@ local function create_from_fields(mgr, f)
         info[F.part] = nil
         ok, e = pcall(function() mgr:CreateDecorationFromSaveInfo(parseGuid(f[1]), info) end)
     end
-    if not ok then log("create failed: %s", tostring(e)) end
-    return ok
+    if not ok then
+        log("create failed: %s", tostring(e))
+        return false
+    end
+    -- Unreal Blueprint calls can return without raising a Lua error even if
+    -- no decoration was registered. Check the manager before caching success.
+    local found = false
+    local checked, checkErr = pcall(function()
+        mgr.MasterDecorationList:ForEach(function(k, v)
+            if guidStr(k:get()) == f[1] then found = true end
+        end)
+    end)
+    if not checked then
+        log("create verification failed for %s: %s", f[1], tostring(checkErr))
+        return false
+    end
+    if not found then log("create registered no decoration: %s", f[1]) end
+    return found
 end
 
 local function apply_upsert(f)
@@ -376,6 +392,7 @@ local function apply_upsert(f)
     local core = table.concat(f, "\t", 1, 19)
     if similar(lastCore[g], core) then return end
 
+    local rebuilt = false
     applying = true
     local ok, e = pcall(function()
         local kids = {}
@@ -386,7 +403,8 @@ local function apply_upsert(f)
             for i = #kids, 1, -1 do mgr:DestroyDecoration(parseGuid(kids[i]), true) end
             mgr:DestroyDecoration(parseGuid(g), true)
         end
-        create_from_fields(mgr, f)
+        if not create_from_fields(mgr, f) then return end
+        rebuilt = true
         queue_adj(g, f[19])
         local until_ = os.clock() + 2.0
         suppress[g] = until_
@@ -398,46 +416,22 @@ local function apply_upsert(f)
         if #kids > 0 then log("rebuilt %d child decoration(s) of %s", #kids, g) end
     end)
     applying = false
+    if not ok or not rebuilt then
+        log("upsert failed for %s: %s", g, tostring(e or "decoration was not created"))
+        -- If the old actor was destroyed, its cached state is no longer valid.
+        lastCore[g], cache[g] = nil, nil
+        return
+    end
     lastCore[g] = core
     cache[g] = f
     suppress[g] = os.clock() + 2.0
 
     -- Apply particle positions to cable after creation (for physics/jiggle)
-    if CFG.send_particles and f[20] and f[20] ~= "-" then
-        pcall(function()
-            local mgr = getMgr()
-            if mgr then
-                mgr.MasterDecorationList:ForEach(function(k, v)
-                    pcall(function()
-                        if guidStr(k:get()) == g then
-                            local info = v:get()
-                            local actor = info[F.actor]
-                            if actor and actor:IsValid() and actor.GetCableParticleLocations then
-                                -- The particle positions are already in the save info,
-                                -- but we need to apply them to the cable component for physics
-                                local arr = {}
-                                for x, y, z in f[20]:gmatch("(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)") do
-                                    arr[#arr + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
-                                end
-                                -- Try to set the cable particle positions directly
-                                pcall(function()
-                                    actor:SetCableParticlePositions(arr)
-                                end)
-                                -- Also try to wake up physics
-                                pcall(function()
-                                    actor:ForceSetAsleep(false)
-                                    actor:SetCableAsleep(false)
-                                end)
-                                log("applied %d particle positions to cable %s for physics", #arr, g)
-                            end
-                        end
-                    end)
-                end)
-            end
-        end)
-    end
+    -- ParticlePositions is supplied in the save struct. Do not call guessed
+    -- native cable setters after reconstruction: the Blueprint dump does not
+    -- establish their signatures, and they can disturb cable attachment.
 
-    if ok then log("<- U %s %s", g, short(f[2])) else log("apply upsert failed: %s", tostring(e)) end
+    log("<- U %s %s", g, short(f[2]))
 end
 
 local function apply_destroy(g)
@@ -459,6 +453,13 @@ end
 local function queue_upsert(f)
     local g = f[1]
     gone[g] = nil
+    -- Unfinished decorations can exist in the manager before the player
+    -- places them. They contain an identity transform at the world origin.
+    -- Never turn those temporary previews into persistent remote actors.
+    if f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
+        and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000" then
+        return
+    end
     local now = os.clock()
     local old = pending[g]
     local isCable = f[2] and f[2]:find("Cable", 1, true)
@@ -526,7 +527,12 @@ local function flush_dirty()
                 if not ready[g] then return end
                 local info = v:get()
                 local core = core_of(info, g)
-                found[g] = { core = core, line = "U\t" .. core .. "\t" .. particles(info) }
+                local f = split_tab(core)
+                -- Never transmit incomplete origin-state placement previews.
+                if not (f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
+                        and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000") then
+                    found[g] = { core = core, line = "U\t" .. core .. "\t" .. particles(info) }
+                end
             end)
         end)
     end)
@@ -543,7 +549,7 @@ local function flush_dirty()
                 send(e.line)
                 vlog("-> U %s %s", g, short(split_tab(e.core)[2]))
             end
-        elseif connected or lastCore[g] then   -- no longer in the list: it was deleted
+        elseif lastCore[g] then   -- only delete a decoration we have already advertised
             lastCore[g] = nil
             cache[g] = nil
             send("D\t" .. g)
