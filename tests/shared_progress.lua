@@ -21,7 +21,20 @@ local pickup={CoinID=c,GetClass=function() return {ForEachProperty=function(_,cb
     cb(pr)
 end} end, SetActorEnableCollision=function(self,v) self.collision=v end,
 SetActorHiddenInGame=function(self,v) self.hidden=v end}
-function FindAllOf() return {pickup} end
+local refreshes=0
+local panel={IsVisible=function() return true end,RefreshInventory=function() refreshes=refreshes+1 end}
+panel.GetClass=function() return {ForEachFunction=function(_,cb)
+    for _,n in ipairs({"Purchase","RefreshDecorations","RefreshInventory"}) do
+        local fn=name(n)
+        fn.ForEachProperty=function(_,visit) if n=="RefreshDecorations" then visit({}) end end
+        cb(fn)
+    end
+end} end
+function FindAllOf(class)
+    if class=="BP_Coin_C" then return {pickup} end
+    if class=="UI_DecorationEditor_V3_C" then return {panel} end
+    return {}
+end
 local function id(v) return v end
 local out={}
 local function new()
@@ -30,7 +43,7 @@ local function new()
 end
 local p=new()
 local coat="/Game/Blueprints/Clothing/ClothingItems/Body/X/CL_X.CL_X"
-local light="/Game/Blueprints/DecorationData/Cables/DS_Light.DS_Light"
+local light="/Game/Blueprints/DecorationData/Cables/StringLights/DS_StringLight_Blue.DS_StringLight_Blue"
 p.receive("Coins",c)
 p.receive("Coins",c)
 p.receive("Coins","invalid")
@@ -45,9 +58,11 @@ assert(data.SpentCoins[1]==a and pickup.hidden and pickup.collision==false)
 assert(#data.OwnedClothing==1 and data.OwnedClothing[1]==coat)
 assert(data.OwnedDecorations[1]==light)
 p.tick(1)
+assert(refreshes==1)
+p.receive('OwnedDecorations',light)
 local n=#out
 p.tick(2)
-assert(#out==n)
+assert(#out==n and refreshes==1 and #data.OwnedDecorations==1)
 p.reset()
 p.receive("Coins",a)
 p.tick(3)
