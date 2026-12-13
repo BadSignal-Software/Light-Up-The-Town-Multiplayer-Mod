@@ -126,6 +126,8 @@ To play with people outside your local network, pick one of the following method
 - [ ] Automated room code system (no command line required)
 - [x] Super easy installation
 - [ ] Stability fixes and sync optimization
+- [x] Main light sync
+- [ ] Decoration sync
 
 ---
 
