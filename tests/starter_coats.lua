@@ -20,9 +20,11 @@ local function actor(id)
             SetVectorParameterValue=function(self,n,v) self[n]=v end}
         return self.mat
     end
-    function a:GetComponentsByClass() return list(c) end
+    function a:GetComponentsByClass() return id==1 and {c} or list(c) end
     return a,c
 end
+local open=false
+function FindAllOf() return {{IsVisible=function() return open end,IsInViewport=function() return true end}} end
 local pawn,localBody=actor(1)
 local proxy,remote=actor(2)
 local sent={}
@@ -47,3 +49,12 @@ C.reset()
 C.tick(5,pawn,proxy)
 assert(remote.mat.Color1.G==1)
 print("PASS")
+
+function proxy:SetActorHiddenInGame(value) self.hidden=value end
+open=true
+C.tick(6,pawn,proxy)
+assert(proxy.hidden and not pawn.hidden)
+open=false
+C.tick(7,pawn,proxy)
+assert(proxy.hidden==false)
+print("wardrobe passed")

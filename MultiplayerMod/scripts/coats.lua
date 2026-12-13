@@ -10,13 +10,23 @@ return function(api)
         local f=forms[form]
         return root..f[1]..f[i].."."..f[i]
     end
+    -- Engine return values may be plain Lua arrays or reflected TArrays.
+    local function each(list,visit)
+        if type(list.ForEach)=="function" then
+            return list:ForEach(function(_,v) return visit(v:get()) end)
+        end
+        if type(list)=="table" then
+            for _,v in pairs(list) do if visit(v) then break end end
+        else
+            for i=1,#list do if visit(list[i]) then break end end
+        end
+    end
     local function body(actor)
         local cls=StaticFindObject("/Script/Engine.SkeletalMeshComponent")
         local ok,list=pcall(function() return actor:GetComponentsByClass(cls) end)
         if not ok or not list then list=actor:K2_GetComponentsByClass(cls) end
         local component,form
-        list:ForEach(function(_,v)
-            local c=v:get()
+        each(list,function(c)
             if not api.valid(c) then return end
             local mesh
             pcall(function() mesh=c:GetSkeletalMeshAsset() end)
@@ -54,8 +64,7 @@ return function(api)
         local parts={}
         -- Mirror the actual named colour overrides when available.
         pcall(function()
-            mat.VectorParameterValues:ForEach(function(_,v)
-                local item=v:get()
+            each(mat.VectorParameterValues,function(item)
                 local name=item.ParameterInfo.Name:ToString()
                 if name:lower():find("colou?r") and name:match("^[%w _%-]+$") and #name<=48 and #parts<8 then
                     parts[#parts+1]=name.."="..rgb(item.ParameterValue)
@@ -64,8 +73,7 @@ return function(api)
         end)
         if #parts==0 then
             local gi=FindFirstOf("GameInstance_LUTT_C")
-            gi.CurrentUserSave.ClothingSectionToSlotMap:ForEach(function(_,v)
-                local entry=v:get()
+            each(gi.CurrentUserSave.ClothingSectionToSlotMap,function(entry)
                 if api.path(entry.ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76)==path(form,4) then
                     for i,key in ipairs(colors) do parts[i]="Color"..i.."="..rgb(entry[key]) end
                     return true
@@ -77,7 +85,9 @@ return function(api)
         return "COAT\t"..form.."\t"..table.concat(parts,"\t")
     end
     local wanted,last,deadline,nextPoll,material,component,applied,warnings
+    local hidden,menuPoll=nil,0
     function C.reset()
+        hidden,menuPoll=nil,0
         wanted,last,deadline,nextPoll,material,component,applied,warnings=nil,nil,0,0,nil,nil,nil,{}
     end
     C.reset()
@@ -130,7 +140,31 @@ return function(api)
     local function warn(message)
         if message and not warnings[message] then warnings[message]=true; api.log("coat: %s",message) end
     end
-    function C.tick(now,pawn,proxy)
+    local function wardrobe()
+        for _,w in ipairs(FindAllOf("UI_ClothingSelect_C") or {}) do
+            if api.valid(w) and w:IsVisible() and (w:IsInViewport() or api.valid(w:GetParent())) then
+                return true
+            end
+        end
+        return false
+    end
+    local function preview(now,pawn,proxy,held)
+        if now<menuPoll or not api.valid(proxy) or not api.safe(proxy) then return end
+        menuPoll=now+0.15
+        local id=proxy:GetAddress()
+        if hidden~=id then hidden=nil end
+        if api.valid(pawn) and id==pawn:GetAddress() then return end
+        local open=wardrobe()
+        if open or hidden==id then
+            proxy:SetActorHiddenInGame(open)
+            hidden=open and id or nil
+            if api.valid(held) then held:SetActorHiddenInGame(open) end
+        end
+    end
+    function C.tick(now,pawn,proxy,held)
+        local good,err=pcall(preview,now,pawn,proxy,held)
+        if not good then warn(err) end
+        if hidden then return end
         if now<nextPoll or not api.valid(pawn) then return end
         nextPoll=now+0.5
         local ok,line=pcall(capture,pawn)
