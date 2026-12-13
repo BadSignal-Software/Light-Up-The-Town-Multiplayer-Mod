@@ -112,7 +112,7 @@ local function client_tests()
     handle(line); step(); step()
     assert(attempts==1 and #replies==0 and pending[id],"expected one scheduled retry")
     step();step();step()
-    assert(attempts==2 and replies[1]=="ACK\t"..id.."\tspawned")
+    assert(attempts==2 and replies[1]:find("curve-unreadable",1,true))
     handle(line);step();step()
     assert(attempts==2,"duplicate rebuilt actor")
     handle("D\t"..id); handle(line);step()
@@ -138,5 +138,86 @@ local function client_tests()
     print("PASS peer feedback, bounded retry, deletion, deduplication, direct and wrapped vectors, previews")
 end
 client_tests()
+
+local function shape_tests()
+    local function named(name) return {ToString=function() return name end} end
+    local supported = true
+    local fn = {IsValid=function() return true end}
+    function fn:ForEachProperty(cb)
+        for i, name in ipairs({"Locations","bResetVelocities","bPreserveFixedEnds","ReturnValue"}) do
+            cb({
+                GetFName=function() return named(name) end,
+                GetClass=function() return {GetFName=function() return named(i==1 and "ArrayProperty" or "BoolProperty") end} end,
+                GetInner=function() return {GetStruct=function() return {
+                    GetFName=function() return named(supported and "Vector" or "Vector2D") end} end} end
+            })
+        end
+    end
+    StaticFindObject=function() return fn end
+    local writes, sleeps, now, replies = 0, 0, 0, {}
+    local comp = {IsValid=fn.IsValid}
+    local actor = {IsValid=fn.IsValid, GetComponentByClass=function() return comp end,
+        ForceSetAsleep=function() sleeps=sleeps+1 end}
+    local actual, iterating
+    function comp:GetCableParticleLocations(out)
+        for i,v in ipairs(actual) do out[i]=v end
+    end
+    function comp:SetCableParticleLocations(points, reset, fixed)
+        assert(not iterating and applying and reset and fixed)
+        assert(#points==#actual)
+        writes=writes+1
+        actual=points
+        return true
+    end
+    local g="4:5:6:7"
+    local list={}
+    function list:ForEach(cb)
+        iterating=true
+        cb({get=function() return parseGuid(g) end},{get=function() return {[F.actor]=actor} end})
+        iterating=false
+    end
+    getMgr=function() return {MasterDecorationList=list} end
+    send=function(line) replies[#replies+1]=line end
+    os.clock=function() return now end
+    local function step()
+        now=now+1
+        verify_placements()
+        assert(not applying)
+    end
+    local function install(curve)
+        local f={[1]=g,[2]="BP_Decoration_Cable_C",[20]=curve,received=true}
+        local points=decode_curve(curve)
+        local a,b=points[1],points[#points]
+        f[7],f[8],f[9]=a.X,a.Y,a.Z
+        f[13],f[14],f[15]=b.X,b.Y,b.Z
+        cache[g],checks[g]=f,{f=f,due=now}
+        actual=points
+    end
+    local shape="100,20,50|150,45,40|200,20,50"
+    install(shape);step()
+    assert(writes==0 and replies[1]:find("curve%-matched"))
+    install(shape)
+    actual[2].Y=5
+    step()
+    assert(writes==1 and actual[2].Y==45 and #replies==1)
+    step()
+    assert(replies[2]:find("curve%-corrected"))
+    install(shape)
+    actual=decode_curve("100,20,50|110,10,40|115,0,40|120,10,40|200,20,50")
+    step()
+    assert(actual[1].X==100 and actual[3].X==150 and actual[5].X==200)
+    actual[3].Y=0;step()
+    actual[3].Y=0;step();step()
+    assert(writes==3 and sleeps==1 and replies[3]:find("curve%-drift"))
+    supported=false
+    install(shape);actual[2].Y=0;step()
+    assert(writes==3 and replies[4]:find("curve%-setter%-unavailable"))
+    supported=true
+    install(shape);cache[g].received=nil;actual[2].Y=0;step()
+    install(shape);cache[g][21]="approx";actual[2].Y=0;step()
+    assert(writes==3 and #replies==6)
+    print("PASS curve comparison, correction, resampling, drift limit, signature and ownership guards")
+end
+shape_tests()
 ]=]
 assert(load(src:sub(1, stop) .. tests, "@cable_sync"))()

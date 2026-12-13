@@ -1,4 +1,4 @@
--- LUTTNet v0.10.7 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.8 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -184,6 +184,14 @@ local function particles(info)
     return table.concat(parts, "|")
 end
 
+local function decode_curve(str)
+    local arr = {}
+    for x, y, z in str:gmatch("(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)") do
+        arr[#arr + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+    end
+    return arr
+end
+
 local function build_info(f)
     local cls = findObj(f[2])
     if not cls then return nil, "class not found: " .. tostring(f[2]) end
@@ -203,11 +211,7 @@ local function build_info(f)
     local style = findObj(f[18])
     if style then info[F.style] = style end
     if CFG.send_particles and f[20] and f[20] ~= "-" then
-        local arr = {}
-        for x, y, z in f[20]:gmatch("(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)") do
-            arr[#arr + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
-        end
-        info[F.part] = arr
+        info[F.part] = decode_curve(f[20])
     end
     return info
 end
@@ -270,7 +274,7 @@ local function live_curve(info)
         parts[#parts+1] = string.format("%.1f,%.1f,%.1f", x, y, z)
     end
     if #parts == 0 then return nil, "empty particle output" end
-    return table.concat(parts, "|")
+    return table.concat(parts, "|"), nil, comp
 end
 
 -- Empty curves left some restored strings bunched at a single attachment.
@@ -503,9 +507,72 @@ local function retry_placement(g, p, status)
     end
 end
 
+-- The shipped game extends CableComponent. Confirm the vector array and
+-- both flags from reflection before using its non-standard setter.
+local function cable_setter_supported()
+    local fn = StaticFindObject("/Script/CableComponent.CableComponent:SetCableParticleLocations")
+    if not fn or not fn:IsValid() then return false end
+    local args = {}
+    fn:ForEachProperty(function(pr)
+        local name = pr:GetFName():ToString()
+        if name == "ReturnValue" then return end
+        local kind = pr:GetClass():GetFName():ToString()
+        if kind == "ArrayProperty" then
+            kind = pr:GetInner():GetStruct():GetFName():ToString()
+        elseif kind == "BoolProperty" then
+            kind = name
+        end
+        args[#args+1] = kind
+    end)
+    return #args == 3 and args[1] == "Vector" and
+        ((args[2] == "bResetVelocities" and args[3] == "bPreserveFixedEnds") or
+         (args[3] == "bResetVelocities" and args[2] == "bPreserveFixedEnds"))
+end
+
+-- The receiver can allocate a different number of particles. Keep its topology
+-- and interpolate along the transmitted polyline, including both end points.
+local function match_particle_count(points, n)
+    if #points == n then return points end
+    local result = {}
+    for i = 1, n do
+        local t = (i-1)*(#points-1)/(n-1)
+        local j = math.min(math.floor(t)+1, #points-1)
+        local a, b, u = points[j], points[j+1], t-(j-1)
+        result[i] = { X=a.X+(b.X-a.X)*u, Y=a.Y+(b.Y-a.Y)*u, Z=a.Z+(b.Z-a.Z)*u }
+    end
+    return result
+end
+
+local function check_cable_shape(actor, p)
+    local f = p.f
+    local raw, reason, comp = live_curve({[F.actor]=actor})
+    if not raw then return "curve-unreadable: " .. tostring(reason) end
+    local live, sent = decode_curve(raw), decode_curve(f[20])
+    if #live < 3 or #sent < 3 then return "curve-too-short" end
+    local target = match_particle_count(sent, #live)
+    local worst = 0
+    for i, v in ipairs(live) do
+        local w = target[i]
+        worst = math.max(worst, (v.X-w.X)^2 + (v.Y-w.Y)^2 + (v.Z-w.Z)^2)
+    end
+    local detail = string.format(" (max %.1f, points %d/%d)", math.sqrt(worst), #live, #sent)
+    if worst <= 9 then return (p.writes and "curve-corrected" or "curve-matched") .. detail end
+    if (p.writes or 0) >= 2 then return "curve-drift" .. detail end
+    if not cable_setter_supported() then return "curve-setter-unavailable" .. detail end
+
+    -- Only touch this remote instance. The first pass leaves simulation alone.
+    -- If physics pulls it back through the wall, settle the restored cable once.
+    local result = comp:SetCableParticleLocations(target, true, true)
+    if result == false then return "curve-rejected" .. detail end
+    p.writes = (p.writes or 0)+1
+    if p.writes == 2 then actor:ForceSetAsleep() end
+    log("remote cable %s: applied curve %d%s", f[1], p.writes, detail)
+    return "recheck"
+end
+
 local function verify_placements()
     if not next(checks) then return end
-    local now, due = os.clock(), {}
+    local now, due, actors = os.clock(), {}, {}
     for g, p in pairs(checks) do
         if now >= p.due then due[g] = "missing" end
     end
@@ -517,6 +584,7 @@ local function verify_placements()
             if due[g] then
                 local actor = v:get()[F.actor]
                 due[g] = actor and actor:IsValid() and "spawned" or "no-actor"
+                if due[g] == "spawned" then actors[g] = actor end
             end
         end)
     end)
@@ -524,12 +592,26 @@ local function verify_placements()
         local p = checks[g]
         checks[g] = nil
         if not ok then status = "unverified" end
+        -- Stay outside MasterDecorationList iteration and never overwrite a
+        -- local placement or a more recent edit with an old network message.
+        local f = p.f
+        if status == "spawned" and CFG.send_particles and cache[g] == f and f.received
+            and f[2]:find("Cable", 1, true) and f[21] ~= "approx" and anchored(f[20], f) then
+            applying = true
+            local read, result = pcall(check_cable_shape, actors[g], p)
+            applying = false
+            if not read then log("curve check failed %s: %s", g, tostring(result)) end
+            status = read and result or "curve-check-failed"
+        end
         if status == "missing" and cache[g] and cache[g].received then
             -- Allow F6 to replace stale cache entries. Never automatically
             -- resurrect a decoration removed after a successful placement.
             cache[g], lastCore[g] = nil, nil
         end
-        if status == "no-actor" and cache[g] == p.f and not p.retried then
+        if status == "recheck" then
+            p.due = now + 0.65
+            checks[g] = p
+        elseif status == "no-actor" and cache[g] == p.f and not p.retried then
             retry_placement(g, p, status)
         else
             send("ACK\t" .. g .. "\t" .. status)
@@ -1622,6 +1704,7 @@ local function dump_functions()
     local D = "/Game/Blueprints/Decorations/BP_Decoration.BP_Decoration_C:"
     local targets = {
         "/Script/CableComponent.CableComponent:GetCableParticleLocations",
+        "/Script/CableComponent.CableComponent:SetCableParticleLocations",
         "/Script/CableComponent.CableComponent", C:sub(1, -2),
         C .. "ApplySaveInfo", C .. "AttachToWorldHit", C .. "AttachtoEndSphere", C .. "SetAttachmentFinalized",
         C .. "SetCableAsleep", C .. "ForceSetAsleep", C .. "LoadBehavior", C .. "ChildAttached", C .. "SetUpFromDecorationInfo",
@@ -1705,4 +1788,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.7 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.8 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
