@@ -7,7 +7,12 @@ local function arr(values)
 end
 local a,b,c = "1:2:3:4","2:3:4:5","3:4:5:6"
 local data={Coins=arr({a,b}),SpentCoins=arr({}),OwnedDecorations=arr({}),OwnedClothing=arr({})}
-local save=setmetatable({},{__index=data,__newindex=function(_,k,v) data[k]=arr(v) end})
+data.GetClass=function() return {ForEachProperty=function() end} end
+local unknown={}
+local save=setmetatable({},{__index=function(_,k)
+    if not data[k] then unknown[k]=true end
+    return data[k]
+end,__newindex=function(_,k,v) data[k]=arr(v) end})
 function FindFirstOf() return {CurrentUserSave=save} end
 local function name(n) return {GetFName=function() return {ToString=function() return n end} end} end
 local pickup={CoinID=c,GetClass=function() return {ForEachProperty=function(_,cb)
@@ -51,4 +56,5 @@ p.receive("SpentCoins",b)
 p.receive("SpentCoins",c)
 p.tick(4)
 assert(#data.Coins==0 and #data.SpentCoins==3)
+assert(not next(unknown),"unexpected save property read")
 print("progress tests passed")

@@ -3,8 +3,7 @@
 return function(api)
     local P = {}
     local fields = { Coins="guid", SpentCoins="guid", OwnedDecorations="asset",
-        OwnedClothing="asset", OwnedClothingItems="asset", UnlockedClothing="asset",
-        UnlockedClothingItems="asset", OwnedItems="asset" }
+        OwnedClothing="asset" }
     local received, sent, nextPoll, nextHide, warned
     function P.reset()
         received, sent, nextPoll, nextHide, warned = {}, {}, 0, 0, {}
@@ -35,7 +34,7 @@ return function(api)
     end
     local function inspect(save, field)
         local arr = save[field]
-        if not arr then return end
+        if not arr or type(arr.ForEach) ~= "function" then return end
         local values, keys = {}, {}
         arr:ForEach(function(_, el)
             local value = el:get()
