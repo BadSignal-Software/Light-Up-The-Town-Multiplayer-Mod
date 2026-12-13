@@ -1,4 +1,4 @@
--- LUTTNet v0.10.8 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.9 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -543,6 +543,17 @@ local function match_particle_count(points, n)
     return result
 end
 
+-- Cable particles and the instanced bulbs have separate transforms. The
+-- Blueprint normally updates the instances on its own cable tick, which
+-- can already be asleep by the time we correct the remote particle array.
+local function refresh_bulbs(actor, p)
+    local style = p.f[18]
+    if not style or not style:find("/Cables/StringLights/", 1, true) then return end
+    local ok, err = pcall(function() actor:UpdateMeshTransforms() end)
+    p.meshStatus = ok and "mesh-update-called" or "mesh-update-failed"
+    if not ok then log("bulb update failed %s: %s", p.f[1], tostring(err)) end
+end
+
 local function check_cable_shape(actor, p)
     local f = p.f
     local raw, reason, comp = live_curve({[F.actor]=actor})
@@ -556,8 +567,13 @@ local function check_cable_shape(actor, p)
         worst = math.max(worst, (v.X-w.X)^2 + (v.Y-w.Y)^2 + (v.Z-w.Z)^2)
     end
     local detail = string.format(" (max %.1f, points %d/%d)", math.sqrt(worst), #live, #sent)
-    if worst <= 9 then return (p.writes and "curve-corrected" or "curve-matched") .. detail end
-    if (p.writes or 0) >= 2 then return "curve-drift" .. detail end
+    if worst <= 9 or (p.writes or 0) >= 2 then
+        -- Also handle a cable that settled on its own or a mesh that wasn't
+        -- ready during the write. Don't update it twice after a successful call.
+        if worst <= 9 and p.meshStatus ~= "mesh-update-called" then refresh_bulbs(actor, p) end
+        local status = worst > 9 and "curve-drift" or (p.writes and "curve-corrected" or "curve-matched")
+        return status .. detail .. (p.meshStatus and " " .. p.meshStatus or "")
+    end
     if not cable_setter_supported() then return "curve-setter-unavailable" .. detail end
 
     -- Only touch this remote instance. The first pass leaves simulation alone.
@@ -566,6 +582,7 @@ local function check_cable_shape(actor, p)
     if result == false then return "curve-rejected" .. detail end
     p.writes = (p.writes or 0)+1
     if p.writes == 2 then actor:ForceSetAsleep() end
+    refresh_bulbs(actor, p)
     log("remote cable %s: applied curve %d%s", f[1], p.writes, detail)
     return "recheck"
 end
@@ -1705,6 +1722,7 @@ local function dump_functions()
     local targets = {
         "/Script/CableComponent.CableComponent:GetCableParticleLocations",
         "/Script/CableComponent.CableComponent:SetCableParticleLocations",
+        C .. "UpdateMeshTransforms", C .. "GetUpdatedLightInstancePositions", C .. "GetLightInstanceTransforms",
         "/Script/CableComponent.CableComponent", C:sub(1, -2),
         C .. "ApplySaveInfo", C .. "AttachToWorldHit", C .. "AttachtoEndSphere", C .. "SetAttachmentFinalized",
         C .. "SetCableAsleep", C .. "ForceSetAsleep", C .. "LoadBehavior", C .. "ChildAttached", C .. "SetUpFromDecorationInfo",
@@ -1788,4 +1806,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.8 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.9 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
