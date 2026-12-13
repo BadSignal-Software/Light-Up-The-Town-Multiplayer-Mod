@@ -1,4 +1,4 @@
--- LUTTNet v0.10.12 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.11.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -1638,7 +1638,20 @@ local function update_held_visual()
 end
 
 ---------------------------------------------------------------- puppet (remote player)
+-- A spawned character can acquire a player controller during travel.
+-- Never destroy its controller, or move/destroy a player-controlled actor.
+local function safeProxy(p)
+    if not isvalid(p) then return false end
+    local ok, safe = pcall(function()
+        if p:IsPlayerControlled() then return false end
+        local c = p:GetController()
+        return not isvalid(c) or not c:IsPlayerController()
+    end)
+    return ok and safe
+end
+
 local function spawn_puppet()
+    if not getPawn() then return end
     local cls = findObj(CFG.puppet_class)
     if not cls then return log("puppet class not found: %s", CFG.puppet_class) end
     local world = UEHelpers.GetWorld()
@@ -1646,8 +1659,12 @@ local function spawn_puppet()
         return world:SpawnActor(cls, { X = target.x, Y = target.y, Z = target.z }, { Pitch = 0, Yaw = target.yaw, Roll = 0 })
     end)
     if not ok or not p or not p:IsValid() then return log("puppet spawn failed: %s", tostring(p)) end
+    if not safeProxy(p) then
+        log("proxy acquired control or ownership unknown; abandoning spawn")
+        target, connectedAt = nil, math.huge
+        return
+    end
     puppet = p
-    pcall(function() local c = puppet:GetController(); if c and c:IsValid() then c:K2_DestroyActor() end end)
     pcall(function() puppet:SetActorEnableCollision(false) end)
     pcall(function() puppet.CharacterMovement:SetMovementMode(0, 0) end)
     heldDirty = true      -- a new puppet needs the held item attached again
@@ -1657,7 +1674,7 @@ end
 
 local function remove_puppet()
     destroy_held_visual()
-    if puppet and puppet:IsValid() then pcall(function() puppet:K2_DestroyActor() end) end
+    if safeProxy(puppet) then pcall(function() puppet:K2_DestroyActor() end) end
     puppet, target = nil, nil
 end
 
@@ -1977,22 +1994,79 @@ local function send_position()
 end
 
 ---------------------------------------------------------------- inbound
+local progress = require("progress")({
+    guid=guidStr, parse=parseGuid, valid=isvalid, path=objPath, asset=findObj, send=send, log=log
+})
+
+local travel = { map = "-", peer = "-" }
+function travel.reset()
+    progress.reset()
+    remove_puppet()
+    reset_throws()
+    heldWanted, heldKey, lastHeldKey, lastIdent = nil, "-", "", nil
+    dirty, refreshing, deferredHeld, checks, pending, adjQueue = {}, {}, nil, {}, {}, {}
+    lastLine, lastTouched, lastCore, cache, suppress, gone, postPlan = {}, nil, {}, {}, {}, {}, {}
+    propWatch = { due=0, untilTime=0, staged={} }
+    connectedAt = os.clock()
+    travel.ready = false
+end
+
+function travel.tick()
+    local w = UEHelpers.GetWorld()
+    local pawn = getPawn()
+    local key = pawn and isvalid(w) and w:GetFullName() or "-"
+    if key ~= travel.map then
+        -- Old world objects can already be tearing down.
+        if travel.map ~= "-" and key ~= "-" then
+            puppet, heldVisual = nil, nil
+        end
+        travel.reset()
+        travel.map = key
+        log("local world %s", key)
+        send("WORLD\t" .. key)
+    end
+    if puppet and not safeProxy(puppet) then
+        log("proxy lost or player-controlled; releasing reference")
+        puppet, target, connectedAt = nil, nil, isvalid(puppet) and math.huge or os.clock()
+        destroy_held_visual()
+    end
+    if connected and key ~= "-" and key == travel.peer and not travel.ready
+        and os.clock() - connectedAt >= CFG.puppet_delay then
+        snapshot()
+        travel.ready = true
+    end
+end
+
 local function handle(line)
     local f = {}
     for part in (line .. "\t"):gmatch("(.-)\t") do f[#f + 1] = part end
     local kind = table.remove(f, 1)
+    if kind == "WORLD" then
+        if f[1] ~= travel.peer then
+            travel.reset()
+            travel.peer = f[1] or "-"
+            log("peer world %s", travel.peer)
+        end
+        return
+    end
+    if kind ~= "HELLO" and kind ~= "BYE" and (travel.map == "-" or travel.map ~= travel.peer) then return end
+    if kind == "OWN" then progress.receive(f[1],f[2]); return end
     if kind == "U" then if CFG.enable_decorations then queue_upsert(f) end
     elseif kind == "D" then if CFG.enable_decorations then apply_destroy(f[1]) end
     elseif kind == "ACK" and f[1] and f[2] then log("peer placement %s: %s", f[1], f[2])
     elseif kind == "T" then receive_throw(f)
     elseif kind == "HELLO" then
         reset_throws()
-        connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected"); snapshot()
+        connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected")
+        travel.peer = "-"
+        travel.reset()
+        send("WORLD\t" .. travel.map)
     elseif kind == "BYE" then
         reset_throws()
         propWatch = { due=0, untilTime=0, staged={} }
         verify_placements(true)
         checks, pending, adjQueue = {}, {}, {}
+        travel.ready = false; travel.peer = "-"
         connected = false; heldWanted = nil; heldKey = "-"; remove_puppet(); log("peer disconnected")
     elseif kind == "H" then if CFG.sync_held_item and CFG.held_show then set_held_wanted(f) end
     end
@@ -2164,14 +2238,18 @@ on_tick = function()
         if connected then log("F6: resending all decorations"); pcall(snapshot) else log("F6: not connected") end
     end
     local ok, err = pcall(function()
-        if tick % 3 == 0 then read_inbox(); send_position(); flush_dirty() end
-        observe_throw()
+        travel.tick()
+        if tick % 3 == 0 then read_inbox() end
         for _ = 1, 20 do
             local line = table.remove(queue, 1)
             if not line then break end
             local ok2, err2 = pcall(handle, line)
             if not ok2 then log("handle error: %s | %s", tostring(err2), line:sub(1, 80)) end
         end
+        if not connected or not travel.ready then return end
+        progress.tick(now)
+        if tick % 3 == 0 then send_position(); flush_dirty() end
+        observe_throw()
         process_pending(2)
         verify_placements()
         apply_adjustments()
@@ -2183,4 +2261,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.12 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.11.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
