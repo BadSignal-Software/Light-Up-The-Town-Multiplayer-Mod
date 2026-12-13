@@ -36,9 +36,9 @@ If you have anything that could help us, please [open an issue](../../issues) on
 
 ## ⚡ Current Status & Features
 
-- **Current version:** `v0.20`
-- **Development phase:** Early alpha
-- **Build stability:** Unstable
+- **Current version:** `V1.0.0`
+- **Development phase:** Beta Development
+- **Build stability:** Stable
 - **Core architecture:** UE4SS injection + Python bridge (`bridge.py`)
 
 ---
