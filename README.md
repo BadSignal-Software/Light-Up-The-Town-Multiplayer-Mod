@@ -125,9 +125,12 @@ To play with people outside your local network, pick one of the following method
 - [ ] In-game GUI
 - [ ] Automated room code system (no command line required)
 - [x] Super easy installation
-- [ ] Stability fixes and sync optimization
+- [x] Stability fixes and sync optimization - Open an issue if there is any issues
 - [x] Main light sync
-- [ ] Decoration sync
+- [x] Decoration sync
+- [ ] Extra decoration sync (tinsel, baubels)
+- [ ] Coin balance
+- [ ] Shared Decoration + Clothes unlocks
 
 ---
 
