@@ -1,4 +1,4 @@
--- LUTTNet v0.10.4 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.5 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -235,33 +235,93 @@ local function similar(a, b)
     for i = 13, 15 do if not close(i, 1.0) then return false end end   -- end location
     return true
 end
--- The save list can contain the new anchors and the previous hand-drag curve.
--- Compare in world space, allowing 2 cm for rounding and solver movement.
--- A missing curve lets CreateDecorationFromSaveInfo simulate from the anchors.
-local function check_curve(f)
-    if not f[2]:find("Cable", 1, true) or not f[20] or f[20] == "-" then return end
+
+-- A save record may still contain the hand-drag shape after the anchors change.
+local function anchored(curve, f)
+    if not curve or curve == "-" then return false end
     local function matches(point, i)
         local x, y, z = (point or ""):match("^(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)$")
         x, y, z = tonumber(x), tonumber(y), tonumber(z)
         if not (x and y and z) then return false end
         return (x - tonumber(f[i]))^2 + (y - tonumber(f[i+1]))^2 + (z - tonumber(f[i+2]))^2 <= 4
     end
-    if not matches(f[20]:match("^([^|]+)|"), 7) or not matches(f[20]:match("|([^|]+)$"), 13) then
-        f[20] = "-"
-    end
+    return matches(curve:match("^([^|]+)|"), 7) and matches(curve:match("|([^|]+)$"), 13)
 end
 
-local function capture(info, core)
+-- Read the simulation without forcing a save update inside MasterDecorationList:ForEach.
+-- Copy the world-space points immediately. UE4SS wrappers must not survive the call.
+local function live_curve(info)
+    local actor = info[F.actor]
+    if not actor or not actor:IsValid() then return end
+    local cls = StaticFindObject("/Script/CableComponent.CableComponent")
+    if not cls or not cls:IsValid() then return end
+    local comp = actor:GetComponentByClass(cls)
+    if not comp or not comp:IsValid() then return end
+    local points, parts = {}, {}
+    comp:GetCableParticleLocations(points)
+    for _, v in ipairs(points) do
+        parts[#parts+1] = string.format("%.1f,%.1f,%.1f", v.X, v.Y, v.Z)
+    end
+    return table.concat(parts, "|")
+end
+
+-- Empty curves left some restored strings bunched at a single attachment.
+-- Approximate the observed spacing (one segment per 20 units, minimum five).
+-- For a fresh throw, use the placer's side of the span, independent of endpoint
+-- order. Never infer an old decoration's wall side from the player's location at login.
+local function fallback_curve(f, placer)
+    local x, y, z = tonumber(f[7]), tonumber(f[8]), tonumber(f[9])
+    local dx, dy, dz = tonumber(f[13])-x, tonumber(f[14])-y, tonumber(f[15])-z
+    local horizontal = math.sqrt(dx*dx + dy*dy)
+    local distance = math.sqrt(horizontal*horizontal + dz*dz)
+    if distance < 0.1 then return "-" end
+    local segments = math.max(5, math.min(256, math.floor((tonumber(f[16]) or distance)/20)))
+    local ox, oy = 0, 0
+    if placer and horizontal > 1 then
+        local nx, ny = -dy/horizontal, dx/horizontal
+        local side = (placer.x-x)*nx + (placer.y-y)*ny
+        local bow = math.min(12, horizontal*0.12, math.abs(side)*0.25)
+        if side < 0 then bow = -bow end
+        ox, oy = nx*bow, ny*bow
+    end
+    local sag = math.min(horizontal*0.14, 60)
+    local parts = {}
+    for i = 0, segments do
+        local t = i/segments
+        local bend = 4*t*(1-t)
+        parts[i+1] = string.format("%.3f,%.3f,%.3f", x+dx*t+ox*bend, y+dy*t+oy*bend, z+dz*t-sag*bend)
+    end
+    return table.concat(parts, "|")
+end
+
+local function capture(info, core, fresh)
     local f = split_tab(core)
     f[20] = particles(info)
-    check_curve(f)
-    return f, "U\t" .. core .. "\t" .. f[20]
+    if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
+        local ok, live = pcall(live_curve, info)
+        if ok and anchored(live, f) then
+            f[20] = live
+            if fresh then vlog("cable %s: using live particles", f[1]) end
+        else
+            local placer
+            if fresh then
+                pcall(function()
+                    local p = getPawn():K2_GetActorLocation()
+                    placer = { x = p.X, y = p.Y }
+                end)
+            end
+            f[20], f[21] = fallback_curve(f, placer), "approx"
+            if fresh then vlog("cable %s: using approximate curve", f[1]) end
+        end
+    end
+    return f, "U\t" .. table.concat(f, "\t")
 end
 
--- Allow exactly one upgrade from anchor-only to a settled curve. Comparing
--- every particle every frame would recreate the entire chain on physics jitter.
+-- Field 21 is optional. An actual curve can replace an approximation once
+-- without treating normal solver motion as a stream of decoration edits.
 local function curve_upgrade(old, f)
-    return old and old[20] == "-" and f[20] and f[20] ~= "-" and f[2]:find("Cable", 1, true)
+    return old and (old[20] == "-" or old[21] == "approx") and f[21] ~= "approx"
+        and f[20] and f[20] ~= "-" and f[2]:find("Cable", 1, true)
 end
 
 -- The game periodically calls UpdateDecorationInfo for ~100 decorations within milliseconds.
@@ -418,7 +478,10 @@ local function apply_upsert(f)
     if not mgr then return log("upsert dropped: no decoration manager (not in a level?)") end
     local g = f[1]
     local core = table.concat(f, "\t", 1, 19)
-    check_curve(f)
+    -- Older peers may send stale hand particles or no shape at all.
+    if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
+        f[20], f[21] = fallback_curve(f), "approx"
+    end
     if similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then return end
 
     local rebuilt = false
@@ -452,6 +515,7 @@ local function apply_upsert(f)
         return
     end
     lastCore[g] = core
+    f.received = true
     cache[g] = f
     suppress[g] = os.clock() + 2.0
 
@@ -556,7 +620,7 @@ local function flush_dirty()
                 -- Never transmit incomplete origin-state placement previews.
                 if not (f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
                         and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000") then
-                    local fields, line = capture(info, core)
+                    local fields, line = capture(info, core, true)
                     found[g] = { core = core, fields = fields, line = line }
                 end
             end)
@@ -567,11 +631,12 @@ local function flush_dirty()
     for g in pairs(ready) do
         local e = found[g]
         if e then
-            if not similar(lastCore[g], e.core) or curve_upgrade(cache[g], e.fields) then
+            local old = cache[g]
+            if not similar(lastCore[g], e.core) or (old and not old.received and curve_upgrade(old, e.fields)) then
                 lastCore[g] = e.core
                 cache[g] = e.fields
                 -- One follow-up read even if the game never fires another hook.
-                if CFG.send_particles and e.fields[20] == "-" and e.fields[2]:find("Cable", 1, true) then
+                if e.fields[21] == "approx" then
                     dirty[g] = now + 0.25
                 end
                 lastLine[g] = e.line
@@ -621,8 +686,14 @@ local function snapshot()
                 if g == heldStr then return end          -- don't send the item in the player's hand
                 local info = v:get()
                 local core = core_of(info, g)
-                lastCore[g] = core
                 local fields, line = capture(info, core)
+                local old = cache[g]
+                if old and similar(lastCore[g], core) and fields[21] == "approx" and anchored(old[20], fields) then
+                    -- F6 must not flatten a previously captured curve.
+                    fields[20], fields[21] = old[20], old[21]
+                    line = "U\t" .. table.concat(fields, "\t")
+                end
+                lastCore[g] = core
                 cache[g] = fields
                 entries[#entries + 1] = { g = g, parent = fields[17], line = line }
             end)
@@ -1462,4 +1533,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.4 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.5 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
