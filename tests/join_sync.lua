@@ -6,7 +6,7 @@ assert(load(src))
 local function extract(name)
     return assert(src:match("local function "..name.."%b()[^\n]*\n.-\nend"))
 end
-local exercise=assert(load([[
+local exercise=assert(load([=[
 local pending,checks,gone,lastCore,joinExisting,created = {},{},{},{},{},{}
 local ZERO_GUID="0:0:0:0"
 local os={clock=function() return 100 end}
@@ -16,7 +16,7 @@ local function apply_upsert(f)
     return true
 end
 local function log() end
-]]..extract("queue_upsert").."\n"..extract("process_pending").."\n"..[[
+]=]..extract("queue_upsert").."\n"..extract("process_pending").."\n"..[=[
 local function add(g,initial)
     queue_upsert({g,"Cable"},initial)
 end
@@ -38,7 +38,7 @@ add("early",false)
 drain()
 assert(created.early)
 return add,drain,created,lastCore
-]]))
+]=]))
 local add,drain,created,existing=exercise()
 if arg[1] then
     local shared,missing=0,0
