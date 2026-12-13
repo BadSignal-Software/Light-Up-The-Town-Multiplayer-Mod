@@ -117,6 +117,62 @@ local function prop_tests()
     handle("D\t"..a)
     assert(not items[a] and not cache[a])
     print("PASS prop receive, parent order, adjustments, duplicate, missing style and two-way delete")
+    local function mockMesh(size,model)
+        local m=asset("mesh")
+        m.scale={X=size,Y=size,Z=size}
+        m.StaticMesh=asset(iceMeshes[model])
+        function m:K2_GetComponentScale() return self.scale end
+        function m:SetWorldScale3D(v) self.scale=v end
+        function m:SetStaticMesh(v) self.StaticMesh=v end
+        return m
+    end
+    local src=record(b,ice,ZERO_GUID)
+    local model=src[F.actor]
+    model.AttachmentFinalized=true
+    model.DecStaticMesh=mockMesh(2,"Icicle2Fix")
+    local fields=capture(src,core_of(src,b))
+    assert(fields[21]=="mesh:2.0000,2.0000,2.0000:Icicle2Fix")
+    local dest=asset("prop")
+    dest.DecStaticMesh=mockMesh(0.7,"Icicle1Fix")
+    function dest:K2_GetActorLocation() return src[F.start].Translation end
+    local original=findObj
+    findObj=function(path)
+        if path~=iceMeshes.Icicle2Fix then return original(path) end
+        local m=asset(path)
+        function m:GetClass() return {GetFName=function()
+            return {ToString=function() return "StaticMesh" end}
+        end} end
+        return m
+    end
+    items[b]={[F.actor]=dest}
+    cache[b],fields.received=fields,true
+    checks[b]={f=fields,due=now}
+    verify_placements()
+    assert(dest.DecStaticMesh.scale.X==2 and objPath(dest.DecStaticMesh.StaticMesh)==iceMeshes.Icicle2Fix)
+    assert(checks[b] and checks[b].scaleChecked and not applying)
+    dest.DecStaticMesh.scale.X=0.7 -- delayed Blueprint reset
+    now=now+1;verify_placements()
+    assert(dest.DecStaticMesh.scale.X==2 and not checks[b] and sent[#sent]:find("mesh-scale-corrected",1,true))
+    fields[21]="mesh:0.7,0.8,0.9:-"
+    match_prop(dest,fields)
+    assert(dest.DecStaticMesh.scale.X==0.7 and dest.DecStaticMesh.scale.Z==0.9)
+    fields[21]=nil
+    function dest:GetActorScale3D() return self.scale or {X=1,Y=1,Z=1} end
+    function dest:SetActorScale3D(v) self.scale=v end
+    match_prop(dest,fields)
+    assert(dest.scale.X==0.788)
+    assert(not prop_scale(0,1,1) and not prop_scale(100,1,1))
+    local preview={table.unpack(fields)}
+    preview[1]=a
+    preview[19]="1:0.0000:0:0:0.000:0.000:0.000:1|2:0.0000:0:0:0.000:0.000:0.000:1"
+    cache={}
+    local pair={{fields=preview},{fields=fields}}
+    assert(prop_duplicates(pair)[a])
+    preview[7]="500.000"
+    assert(not prop_duplicates(pair)[a])
+    queue_adj(a,preview[19],preview)
+    assert(adjQueue[a].list[1].float==0.788)
+    print("PASS rendered prop scale, mesh variant, late reset, fallback and exact preview pairs")
 end
 prop_tests()
 ]=]
