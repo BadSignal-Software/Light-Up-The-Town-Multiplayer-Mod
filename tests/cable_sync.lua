@@ -81,5 +81,62 @@ local function cable_tests()
     print("PASS held, release, refresh, dedup, snapshot, parents, deletion, cancellation, failure recovery")
 end
 cable_tests()
+
+local function client_tests()
+    local now, records, replies, attempts = 0, {}, {}, 0
+    local actor = {IsValid=function() return true end}
+    local mgr={MasterDecorationList={}}
+    function mgr.MasterDecorationList:ForEach(fn)
+        for g,v in pairs(records) do
+            fn({get=function() return parseGuid(g) end},{get=function() return v end})
+        end
+    end
+    function mgr:DestroyDecoration(g) records[guidStr(g)]=nil end
+    function mgr:CreateDecorationFromSaveInfo(g, info)
+        attempts=attempts+1
+        if attempts>1 then info[F.actor]=actor end
+        records[guidStr(g)]=info
+    end
+    getMgr=function() return mgr end
+    findObj=function() return {} end
+    send=function(line) replies[#replies+1]=line end
+    os.clock=function() return now end
+    local id="7:7:7:7"
+    local f={id,"BP_Decoration_Cable_C","0","0","0","1","10","30","20","1","1","1","200","30","20","180",ZERO_GUID,"-","-","10,30,20|90,40,10|200,30,20"}
+    local line="U\t"..table.concat(f,"\t")
+    local function step()
+        now=now+1
+        process_pending(2)
+        verify_placements()
+    end
+    handle(line); step(); step()
+    assert(attempts==1 and #replies==0 and pending[id],"expected one scheduled retry")
+    step();step();step()
+    assert(attempts==2 and replies[1]=="ACK\t"..id.."\tspawned")
+    handle(line);step();step()
+    assert(attempts==2,"duplicate rebuilt actor")
+    handle("D\t"..id); handle(line);step()
+    handle("D\t"..id);step();step()
+    assert(not records[id] and not checks[id] and #replies==2,"late check after delete")
+    function mgr:CreateDecorationFromSaveInfo() attempts=attempts+1 end
+    handle(line);step();step();step()
+    assert(attempts==5 and replies[3]=="ACK\t"..id.."\tcreate-failed")
+    local comp={IsValid=actor.IsValid}
+    function comp:GetCableParticleLocations(out)
+        out[1]={get=function() return {X=10,Y=30,Z=20} end}
+        out[2]={X=200,Y=30,Z=20}
+    end
+    function actor:GetComponentByClass() return comp end
+    StaticFindObject=function() return actor end
+    assert(anchored(live_curve({[F.actor]=actor}),f),"wrapped points")
+    local pawn={K2_GetActorLocation=function() return {X=198,Y=30,Z=20} end}
+    assert(not hand_preview(f,pawn))
+    f[19]="0:1|1:1|3:0|4:0"
+    assert(hand_preview(f,pawn))
+    f[13]="600"
+    assert(not hand_preview(f,pawn))
+    print("PASS peer feedback, bounded retry, deletion, deduplication, direct and wrapped vectors, previews")
+end
+client_tests()
 ]=]
 assert(load(src:sub(1, stop) .. tests, "@cable_sync"))()

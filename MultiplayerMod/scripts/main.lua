@@ -1,4 +1,4 @@
--- LUTTNet v0.10.6 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.10.7 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -259,8 +259,15 @@ local function live_curve(info)
     if not comp or not comp:IsValid() then return nil, "component missing" end
     local points, parts = {}, {}
     comp:GetCableParticleLocations(points)
-    for _, v in ipairs(points) do
-        parts[#parts+1] = string.format("%.1f,%.1f,%.1f", v.X, v.Y, v.Z)
+    for i, v in ipairs(points) do
+        -- Some UE4SS builds expose array elements as wrappers instead of vectors.
+        local ok, point = pcall(function() return v:get() end)
+        if ok and point then v = point end
+        local x, y, z = v.X, v.Y, v.Z
+        if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
+            return nil, "unreadable particle " .. i .. " (" .. type(v) .. ")"
+        end
+        parts[#parts+1] = string.format("%.1f,%.1f,%.1f", x, y, z)
     end
     if #parts == 0 then return nil, "empty particle output" end
     return table.concat(parts, "|")
@@ -482,7 +489,55 @@ local function create_from_fields(mgr, f)
     return found
 end
 
-local function apply_upsert(f)
+-- A GUID can be registered before its actor exists. Check after Blueprint
+-- setup and report the result to the sender over the existing line protocol.
+local checks = {}
+local function retry_placement(g, p, status)
+    if not p.retried then
+        p.retried = true
+        p.due = os.clock() + 0.7
+        pending[g] = p
+        log("retrying placement %s (%s)", g, status)
+    else
+        send("ACK\t" .. g .. "\t" .. status)
+    end
+end
+
+local function verify_placements()
+    if not next(checks) then return end
+    local now, due = os.clock(), {}
+    for g, p in pairs(checks) do
+        if now >= p.due then due[g] = "missing" end
+    end
+    if not next(due) then return end
+    local mgr = getMgr()
+    local ok = mgr and pcall(function()
+        mgr.MasterDecorationList:ForEach(function(k, v)
+            local g = guidStr(k:get())
+            if due[g] then
+                local actor = v:get()[F.actor]
+                due[g] = actor and actor:IsValid() and "spawned" or "no-actor"
+            end
+        end)
+    end)
+    for g, status in pairs(due) do
+        local p = checks[g]
+        checks[g] = nil
+        if not ok then status = "unverified" end
+        if status == "missing" and cache[g] and cache[g].received then
+            -- Allow F6 to replace stale cache entries. Never automatically
+            -- resurrect a decoration removed after a successful placement.
+            cache[g], lastCore[g] = nil, nil
+        end
+        if status == "no-actor" and cache[g] == p.f and not p.retried then
+            retry_placement(g, p, status)
+        else
+            send("ACK\t" .. g .. "\t" .. status)
+        end
+    end
+end
+
+local function apply_upsert(f, repair)
     local mgr = getMgr()
     if not mgr then return log("upsert dropped: no decoration manager (not in a level?)") end
     local g = f[1]
@@ -491,7 +546,7 @@ local function apply_upsert(f)
     if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         f[20], f[21] = fallback_curve(f), "approx"
     end
-    if similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then return end
+    if not repair and similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then return true end
 
     local rebuilt = false
     applying = true
@@ -531,9 +586,11 @@ local function apply_upsert(f)
 
 
     log("<- U %s %s", g, short(f[2]))
+    return true
 end
 
 local function apply_destroy(g)
+    checks[g], adjQueue[g] = nil, nil
     cancel_local_read(g)
     pending[g] = nil
     gone[g] = true
@@ -553,6 +610,7 @@ end
 local function queue_upsert(f)
     local g = f[1]
     gone[g] = nil
+    checks[g] = nil
     -- Unfinished decorations can exist in the manager before the player
     -- places them. They contain an identity transform at the world origin.
     -- Never turn those temporary previews into persistent remote actors.
@@ -583,7 +641,13 @@ local function process_pending(maxN)
                     p.f[17] = ZERO_GUID
                 end
                 pending[g] = nil
-                apply_upsert(p.f)
+                local repair = p.retried and cache[g] == p.f
+                if apply_upsert(p.f, repair) then
+                    p.due = now + 0.6
+                    checks[g] = p
+                else
+                    retry_placement(g, p, "create-failed")
+                end
                 done = done + 1
             end
         end
@@ -613,6 +677,20 @@ local function held_guid()
     if not pawn then return nil end
     local ok, g = pcall(function() return guidStr(pawn.CurrentHeldDecoration) end)
     if ok then return g end
+end
+
+-- The pawn can advance CurrentHeldDecoration to the NEXT segment before
+-- the old hand preview disappears. This transient record has all four drag
+-- adjustments and ends at the pawn. Recheck it even if no hook fires on release.
+local function hand_preview(f, pawn)
+    if not pawn or not f[2]:find("Cable", 1, true) or
+        not f[19]:match("^0:[^|]+|1:[^|]+|3:[^|]+|4:[^|]+$") then return false end
+    local ok, near = pcall(function()
+        local p = pawn:K2_GetActorLocation()
+        local x, y, z = tonumber(f[13])-p.X, tonumber(f[14])-p.Y, tonumber(f[15])-p.Z
+        return x*x + y*y + z*z <= 65*65
+    end)
+    return ok and near
 end
 
 local function clean_parent(fields, present)
@@ -669,6 +747,11 @@ local function flush_dirty()
                     deferredHeld = g
                     return
                 end
+                if not cache[g] and hand_preview(f, getPawn()) then
+                    present[g], ready[g] = nil, nil
+                    dirty[g] = now
+                    return
+                end
                 if f[7] == "0.000" and f[8] == "0.000" and f[9] == "0.000"
                     and f[13] == "0.000" and f[14] == "0.000" and f[15] == "0.000" then
                     present[g] = nil
@@ -717,6 +800,7 @@ local function flush_dirty()
                 end
             end
         elseif not present[g] and g ~= held and lastCore[g] then
+            checks[g], pending[g] = nil, nil
             lastCore[g], cache[g], lastLine[g] = nil, nil, nil
             gone[g] = true
             send("D\t" .. g)
@@ -760,6 +844,7 @@ local function snapshot()
                 local info = v:get()
                 local core = core_of(info, g)
                 local fields = capture(info, core)
+                if not cache[g] and hand_preview(fields, getPawn()) then return end
                 if fields[7] == "0.000" and fields[8] == "0.000" and fields[9] == "0.000"
                     and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then return end
                 entries[#entries + 1] = { g = g, fields = fields }
@@ -1431,8 +1516,11 @@ local function handle(line)
     local kind = table.remove(f, 1)
     if kind == "U" then if CFG.enable_decorations then queue_upsert(f) end
     elseif kind == "D" then if CFG.enable_decorations then apply_destroy(f[1]) end
+    elseif kind == "ACK" and f[1] and f[2] then log("peer placement %s: %s", f[1], f[2])
     elseif kind == "HELLO" then connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected"); snapshot()
-    elseif kind == "BYE" then connected = false; heldWanted = nil; heldKey = "-"; remove_puppet(); log("peer disconnected")
+    elseif kind == "BYE" then
+        checks, pending = {}, {}
+        connected = false; heldWanted = nil; heldKey = "-"; remove_puppet(); log("peer disconnected")
     elseif kind == "H" then if CFG.sync_held_item and CFG.held_show then set_held_wanted(f) end
     end
 end
@@ -1607,6 +1695,7 @@ on_tick = function()
             if not ok2 then log("handle error: %s | %s", tostring(err2), line:sub(1, 80)) end
         end
         process_pending(2)
+        verify_placements()
         apply_adjustments()
         update_puppet()
     end)
@@ -1616,4 +1705,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.10.6 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.10.7 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
