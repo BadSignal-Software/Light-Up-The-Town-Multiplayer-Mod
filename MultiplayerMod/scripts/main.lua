@@ -1,4 +1,4 @@
--- LUTTNet v0.11.2 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.11.3 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -686,10 +686,12 @@ end
 -- can already be asleep by the time we correct the remote particle array.
 local function refresh_bulbs(actor, p)
     local style = p.f[18]
-    if not style or not style:find("/Cables/StringLights/", 1, true) then return end
+    -- Tinsel uses the same cable actor but lives outside StringLights.
+    local tinsel = style == "/Game/Blueprints/DecorationData/Cables/DS_Cable_Tinsel.DS_Cable_Tinsel"
+    if not tinsel and (not style or not style:find("/Cables/StringLights/", 1, true)) then return end
     local ok, err = pcall(function() actor:UpdateMeshTransforms() end)
     p.meshStatus = ok and "mesh-update-called" or "mesh-update-failed"
-    if not ok then log("bulb update failed %s: %s", p.f[1], tostring(err)) end
+    if not ok then log("cable mesh update failed %s: %s", p.f[1], tostring(err)) end
 end
 
 -- A short damped vibration about the sender's curve. Limit movement to
@@ -1496,6 +1498,16 @@ end
 
 local ATTACH_OK = { ObjectRight = true, ObjectLeft = true, Mesh = true, CharacterMesh0 = true }
 
+-- Recheck on the existing held-item heartbeat, never on every frame.
+local function revealHeld(a, kind)
+    local comp = kind == "K" and a.SkeletalMeshComponent or a.StaticMeshComponent
+    if not isvalid(comp) then return false end
+    a:SetActorHiddenInGame(false)
+    comp:SetHiddenInGame(false, false)
+    comp:SetVisibility(true, false)
+    return true
+end
+
 local function set_held_wanted(f)
     -- f = { kind, meshPath, sx, sy, sz, attachComponent, socket, lx, ly, lz, pitch, yaw, roll }
     -- Everything here came over the network, so it is checked before it is ever handed to the engine.
@@ -1520,6 +1532,13 @@ local function set_held_wanted(f)
         heldKey = key
         heldDirty = true
         log("<- H %s", key)
+    elseif heldWanted and not heldDirty and not heldBadMesh[heldWanted.mesh] then
+        if not isvalid(heldVisual) then
+            heldDirty = true
+        else
+            local ok, visible = pcall(revealHeld, heldVisual, heldWanted.kind)
+            if ok and not visible then heldDirty = true end
+        end
     end
 end
 
@@ -1626,6 +1645,8 @@ local function build_held_visual()
     if not attached then log("held: attach failed (parent %s, socket %s)", tostring(w.attach), tostring(socketName)); destroy_held_visual(); return end
     pcall(function() a:K2_SetActorRelativeLocation({ X = w.lx, Y = w.ly, Z = w.lz }, false, {}, true) end)
     pcall(function() a:K2_SetActorRelativeRotation({ Pitch = w.rp, Yaw = w.ry, Roll = w.rr }, false, {}, true) end)
+    local shown, reason = pcall(revealHeld, a, w.kind)
+    if not shown then log("held: visibility unavailable: %s", tostring(reason)) end
     log("held: showing %s on %s%s", short(w.mesh), tostring(w.attach), onBone and (" (hand bone " .. socketName .. ")") or " (hold point)")
 end
 
@@ -2281,4 +2302,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.11.2 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.11.3 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
