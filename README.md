@@ -15,7 +15,7 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 **Lutt-Net** aims to bring seamless multiplayer functionality to *Light Up The Town*.
 
-- **Estimated completion:** 14 days (✅ Its looking like we are going to reach the new years deadline.)
+- **Estimated completion:** 7 days (✅ Its looking like we are going to reach the new years deadline.)
 - **Newest addition:** Bean (temporary player model) and animations
 - **Main problems:** Light syncing and textures - we are very close to fixing this
 
