@@ -1,13 +1,13 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v0.13.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
-> ⚠️ **BUILD NOTE:** Even though this is our most stable and playable version yet, **you may still experience occasional crashes** from time to time. Right now, our main focus is rolling out all of our planned multiplayer features—once those are in place, we will do a dedicated stability and crash-fix pass near the end of development!
+> **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
 ## Time Until Full Release
 
@@ -15,17 +15,25 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 ---
 
-## 📌 Project Overview
+## Play together
 
-**Lutt-Net** brings seamless multiplayer functionality to *Light Up The Town*, allowing you and your friends to decorate and light up the town together.
+Use the same version of the mod on both PCs. The room feature requires a running [Pi relay](RelayServer/README.md). It defaults to `wss://tobyspc.duckdns.org/rooms`. Players don't need a terminal, Python, a VPN or router changes.
 
-- **Current focus:** Expanding multiplayer sync to cover custom outfits, host save states, cutscenes, NPC dialogue, shop purchases, and improved held-light physics.
-- **What's currently working:** Coin collection/spending sync, core multiplayer movement/animations, main light sync, and basic decoration sync.
-- **Mod Manager:** ‼️ This mod comes with a mod manager, which is a required dependency. ‼️
+1. Install the game mod through the usual injector with UE4SS and the Mod Manager enabled. For a manual update, close the game and copy the **contents** of `MultiplayerMod` into `LightUpTheTown/Binaries/Win64/ue4ss/Mods/LUTTNet`. Check that `Rooms.cmd`, `RoomClient.cs`, `room_url.txt` and the whole `scripts` directory are present. Windows PowerShell 5.1 starts the .NET helper in the background when you host or join.
+2. Choose **Multiplayer** in the lower right of the main menu or pause screen. **F5** toggles the panel on either menu. Set your name in **Multiplayer settings**.
+3. The host selects **Host game**, then **Create room**. Use **Copy code** and share all six digits privately. Your friend selects **Join game**, enters the code and chooses **Join game** again. The host has 45 seconds to accept. If the panel is closed, reopen it from pause to respond.
+4. Close the panel and load or resume the saves you want to play. Once both players are ready, the mod starts syncing. The pause panel shows each player's ping to the relay. Closing the panel keeps the room open. A host can kick a guest or end the session. A guest can leave.
+5. After a network drop the helper tries up to three reconnects. A reconnected host gets a new room code. Share the current code again and approve the guest. Rooms waiting to start expire after ten minutes by default.
 
-Found a bug or have an idea? Please [open an issue](../../issues) on this repository to help us improve the mod!
+**Save changes persist.** Only connect with a trusted friend. The host's decorations replace the guest's previous layout on shared maps. Purchases, coins, progress and new edits can change both saves. Use a separate slot and wait for autosave to finish before connecting. Both helpers copy the active top-level `.sav` files to `%LOCALAPPDATA%\LightUpTheTown\Saved\LUTTNet-backup-*` before signalling readiness. A failed backup stops that connection. To restore, close the game, preserve a copy of the current files, and restore the matching backup into `Saved\SaveGames` for the active slot. Keep the other Save Manager slots intact.
 
----
+### Connection help
+
+- **Relay unavailable** — Check the [server guide](RelayServer/README.md) and ensure both `room_url.txt` files match. Only the relay operator forwards TCP 443.
+- **Helper stopped** — Check the installed files and write access in the mod folder. See `room_start_error.txt`, `room_error.txt` or the UE4SS log. If automatic launch is unavailable, double-click `Rooms.cmd` immediately after selecting Host or Join. The helper exits after 90 seconds without a game heartbeat.
+- **Waiting for your friend** — Both players must load their save and resume gameplay. Verify both mod versions match. The original `bridge.py` remains available for direct TCP development. Close it before using rooms.
+
+[Light Up The Town on Steam](https://store.steampowered.com/app/3419910/Light_Up_The_Town/) · [Report a problem](../../issues)
 
 ## 🛠️ Development Team
 
@@ -36,93 +44,12 @@ Found a bug or have an idea? Please [open an issue](../../issues) on this reposi
 
 ---
 
-## ⚡ Current Status & Features
-
-- **Current version:** `v1.0.0`
-- **Development phase:** Beta Development
-- **Build stability:** Most stable build yet (occasional crashes may still occur while new features are added)
-- **Core architecture:** UE4SS injection + Python bridge (`bridge.py`)
-
----
-
-## 📥 Installation Guide
-
-### Step 1: Download & Prerequisites
-
-1. Make sure **Python 3.x** is installed ([download Python](https://www.python.org/downloads/)).
-2. Download the latest `MultiplayerModTest.zip` from the [Releases page](../../releases).
-
-### Step 2: Extract Mod Files
-
-Go to your game's installation directory, typically:
-
-```text
-C:\SteamLibrary\steamapps\common\Light Up The Town\LightUpTheTown\Binaries\Win64
-```
-
-1. Extract the `ue4ss` folder from the zip into that directory.
-2. Place `dwmapi.dll` in the same `Win64` directory to enable mod injection.
-
----
-
-## 🚀 How to Run & Connect
-
-### Step 1: Open the Mod Directory
-
-1. Navigate to:
-
-   ```text
-   C:\SteamLibrary\steamapps\common\Light Up The Town\LightUpTheTown\Binaries\Win64\ue4ss\Mods\LUTTNet
-   ```
-
-2. Click the folder path bar at the top, type `cmd`, and press **Enter** to open a Command Prompt in this folder.
-
-### Step 2: Launch the Connection Bridge
-
-**To host a game:**
-
-```bash
-python bridge.py host 7777
-```
-
-**To join a game:**
-
-```bash
-python bridge.py join <HOST_IP_OR_DOMAIN> 7777
-```
-
----
-
-## 🌐 Networking Setup Options
-
-> 📢 **Coming Soon:** We are working on an automated **Room Code system** and in-game GUI so you won't need to use the command line or third-party networking tools to join friends!
-
-Until then, pick one of the following methods to play with people outside your local network:
-
-### Method 1: Tailscale (Recommended)
-
-1. Install [Tailscale](https://tailscale.com/) on both machines.
-2. Invite your friend to your Tailnet.
-3. Use the host's Tailscale IP or Tailscale domain name in place of `<HOST_IP_OR_DOMAIN>`.
-
-### Method 2: Port Forwarding
-
-1. Open your router settings and forward port `7777` (UDP/TCP) to the host machine.
-2. Use the host's public IP address or a Dynamic DNS (DDNS) hostname.
-
-> **Note:** Make sure your ISP doesn't put you behind CGNAT, as this prevents port forwarding from working (only relevant for Method 2).
-
----
-
-## 🔗 Helpful Links
-
-- [Game's Steam store page](https://store.steampowered.com/app/3419910/Light_Up_The_Town/)
-- [Python download](https://www.python.org/downloads/)
-- [Tailscale download](https://tailscale.com/)
-
----
-
 ## 🗺️ Roadmap & Upcoming Features
+
+### Room beta
+
+- [x] In-game host and join menus with six-digit codes, approval, notifications and session controls
+- [ ] Verify both menus and relay connectivity on two live game clients
 
 ### ✅ Completed
 - [x] Super easy installation
@@ -139,8 +66,7 @@ Until then, pick one of the following methods to play with people outside your l
 - [ ] **Extra Decoration Sync:** Full support for smaller details like tinsel and baubles.
 
 ### 🔮 Future Quality-of-Life & Polish
-- [ ] **In-Game GUI:** Native menu for hosting and joining sessions.
-- [ ] **Automated Room Code System:** Connect with friends using simple room codes (no command line or port forwarding required).
+- [ ] Polish held neon and the shape of strands loaded after map travel
 - [ ] **Final Crash & Stability Pass:** Dedicated bug-fixing and optimization pass once all core features above are implemented.
 
 ---
