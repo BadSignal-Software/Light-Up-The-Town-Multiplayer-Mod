@@ -5,9 +5,9 @@ Only the relay operator needs this page. Players use **Multiplayer** in the game
 ## Network setup
 
 1. Reserve a LAN address for the Pi in your router's DHCP settings. Keep DuckDNS updating `luttnet.duckdns.org` to your home network's public IP. Keep the DuckDNS token private. The mod and relay only need the hostname.
-2. Add **one** port forwarding rule. Choose TCP, external port **443**, destination **the Pi's reserved LAN IP**, internal port **443**. Allow inbound TCP 443 in any Pi firewall. Leave UDP, 80, 7777, 8765 and the Caddy admin port unforwarded. Neither gaming PC needs a rule.
-3. Check that the hostname resolves correctly from outside the LAN. If you publish an IPv6 AAAA record too, make sure TCP 443 reaches the same Pi over IPv6 or remove the stale record. If your ISP uses carrier-grade NAT, you'll need public inbound connectivity from them. If games work elsewhere but fail at home, use router NAT loopback or a local DNS override pointing the **same hostname** to the Pi.
-4. Caddy terminates TLS on 443 and forwards only `/rooms` to Python at `127.0.0.1:8765`. The site disables the ACME HTTP challenge and uses [TLS-ALPN on 443](https://caddyserver.com/docs/automatic-https#tls-alpn-challenge). Keep the hostname pointed at the Pi for certificate renewals. Caddy may still listen on port 80 locally for redirects.
+2. Forward TCP **8443** to **443** on the Pi for game traffic and TCP **80** to **80** for certificate issuance and renewal. Allow TCP 443 and 80 on the Pi. Keep 8765 private. Neither gaming PC needs a rule.
+3. Check DNS from outside the LAN. Publish IPv6 only if it supports the same external ports. For players at home use router NAT loopback so the 8443 to 443 translation still happens.
+4. Caddy uses HTTP-01 validation on port 80 and terminates TLS on 443. It proxies `/rooms` to Python at `127.0.0.1:8765`. Existing installations should replace `disable_http_challenge` with `disable_tlsalpn_challenge` in `/etc/caddy/luttnet.site`, then validate and reload as below.
 
 If another service already uses 443 or Caddy already manages this hostname, integrate the `/rooms` handler into that site's configuration before proceeding. Avoid duplicate sites or forwarding 443 away from a service you need.
 
@@ -21,7 +21,7 @@ sudo systemctl status luttnet caddy --no-pager
 sudo journalctl -u luttnet -u caddy -n 40 --no-pager
 ```
 
-The installer runs the handler and loopback WebSocket tests, creates the dedicated `luttnet` account and Python environment, validates an import in `/etc/caddy/Caddyfile`, and enables both services at boot. It saves a dated copy before changing an existing Caddyfile. Check the journal for certificate errors. A browser visiting the root URL should see a 404 with a short relay message after TLS succeeds. Only the in-game WebSocket test verifies the complete route.
+The installer runs the handler and loopback WebSocket tests, creates the dedicated `luttnet` account and Python environment, validates an import in `/etc/caddy/Caddyfile`, and enables both services at boot. It saves a dated copy before changing an existing Caddyfile. Check the journal for certificate errors. A browser visiting `https://luttnet.duckdns.org:8443/` should see a 404 with a short relay message after TLS succeeds. Only the in-game WebSocket test verifies the complete route.
 
 Run the installer again to update during downtime. A restart ends active games. Existing `/etc/caddy/luttnet.site` and `/opt/luttnet/config.json` are preserved. Compare them with the shipped examples when updating. After edits, validate and reload Caddy or restart the relay as appropriate.
 
@@ -35,14 +35,14 @@ The default ceiling of 50 concurrent rooms is a configuration limit, not a measu
 
 ## Changing an existing relay hostname
 
-Point `luttnet.duckdns.org` at the Pi's public IP first. Edit the site address in `/etc/caddy/luttnet.site` to match the supplied Caddyfile, keeping any custom settings. Run the Caddy validation and reload commands above, then update `room_url.txt` on both PCs and restart the games. The TCP 443 forwarding rule stays the same.
+Point `luttnet.duckdns.org` at the Pi's public IP first. Edit the site address in `/etc/caddy/luttnet.site` to match the supplied Caddyfile, keeping any custom settings. Run the Caddy validation and reload commands above, then update `room_url.txt` on both PCs and restart the games. Keep both forwarding rules listed above.
 
 ## Operation and trust
 
-- Both clients make outbound connections to `wss://luttnet.duckdns.org/rooms`. Use the same `room_url.txt` on both machines. To self-host elsewhere, also change the site name in the Caddyfile. Plain WS is accepted only on loopback for development.
+- Both clients make outbound connections to `wss://luttnet.duckdns.org:8443/rooms`. Use the same `room_url.txt` on both machines. To self-host elsewhere, also change the site name in the Caddyfile. Plain WS is accepted only on loopback for development.
 - The relay sees network addresses, display names, codes and game data in memory. Traffic is encrypted between each player and the relay. Rooms disappear on restart. The service logs activity counts each minute. It has no player accounts or save database.
 - A six-digit code can be guessed and a display name can be copied. Verify requests with your friend before accepting. Only play with people and a relay operator you trust. The relay checks message types and roles, while game content still comes from the other mod.
-- To take the relay offline, run `sudo systemctl disable --now luttnet`. Remove the LUTTNet import from Caddy, validate and reload it, and remove the router rule if it served only this relay.
+- To take the relay offline, run `sudo systemctl disable --now luttnet`. Remove the LUTTNet import from Caddy, validate and reload it, and remove any router rules dedicated to this relay.
 
 ## Acceptance test
 
