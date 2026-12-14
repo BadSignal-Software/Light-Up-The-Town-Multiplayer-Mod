@@ -980,8 +980,15 @@ local function queue_upsert(f, initial)
         f[18]:find("/Cables/StringLights/", 1, true) and anchored(f[20], f)
         and (not cache[g] or curve_upgrade(cache[g], f))
     if f[21] == "throw" then f[21] = nil end
-    pending[g] = { f=f, initial=initial, thrown=thrown, due=now + (thrown and 0.15 or (isCable and 0.7 or 0)),
-                   giveup=old and old.giveup or (now + 3.0) }
+    -- The first endpoint can still follow the hand. Let the captured throw
+    -- supersede it before spawning an actor that would need tearing down.
+    local delay = thrown and 0.15 or (isCable and 0.7 or 0)
+    if isCable and f[21]=="approx" and f[18] and f[18]:find("/Cables/StringLights/",1,true) then
+        delay = 1.8
+    end
+    local deadline = old and old.giveup or (now + 3.0)
+    pending[g] = { f=f, initial=initial, thrown=thrown, due=math.min(now + delay,deadline),
+                   giveup=deadline }
 end
 
 local function process_pending(maxN)
@@ -998,7 +1005,8 @@ local function process_pending(maxN)
             local hasPar = par ~= nil and par ~= ZERO_GUID
             local known = (not hasPar) or (lastCore[par] ~= nil)
             local deleted = hasPar and gone[par]
-            if known or deleted or now >= p.giveup then
+            local replacing = hasPar and pending[par] and not deleted
+            if ((known or deleted) and not replacing) or now >= p.giveup then
                 if not known then
                     if not deleted then log("parent %s of %s never arrived - creating without it", par, g) end
                     p.f[17] = ZERO_GUID
