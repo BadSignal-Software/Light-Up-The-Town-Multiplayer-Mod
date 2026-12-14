@@ -78,11 +78,14 @@ local function save(key)
         MarkLocationComplete=function(self,id) table.insert(self.CompletedFlags,"Completed_"..id) end}
 end
 local host,guest=save("A"),save("B")
-local ui={CurrentCheerFraction=0.75,GetClass=function() return {ForEachFunction=function() end} end}
+local ui={CurrentCheerFraction=0.75,visible=true,
+    IsVisible=function(self) return self.visible end,
+    SetVisibility=function(self,v) assert(v==3); self.visible=true end}
+local hud={UI_CheerMeter_v2=ui,IsInViewport=function() return true end,IsVisible=function() return true end}
 local current=guest
 function FindFirstOf(k)
     if k=="GameInstance_LUTT_C" then return {CurrentUserSave=current} end
-    return ui
+    return hud
 end
 local function sync(wire)
     return campaign({valid=function(v) return v~=nil end,send=function(s) wire[#wire+1]=s:sub(7) end})
@@ -116,4 +119,22 @@ assert(ui.CurrentCheerFraction==0.75)
 ui.CurrentCheerFraction=1
 x.tick(7,"A","A",true,false)
 assert(ui.CurrentCheerFraction==1)
+x.reset()
+ui.visible=false
+hud.UI_CheerMeter_v2=nil
+x.receive({"meter","A","0","show"},false,"A","A")
+x.tick(10,"A","A",false,false)
+hud.UI_CheerMeter_v2=ui
+x.tick(11,"A","A",false,false)
+assert(ui.visible and ui.CurrentCheerFraction==0)
+ui.visible=false
+x.tick(12,"A","A",true,false)
+assert(not ui.visible)
+x.travel()
+x.receive({"meter","A","1","show"},false,"B","B")
+x.tick(13,"B","B",true,false)
+assert(not ui.visible)
+x.receive({"meter","B","1","show"},false,"B","B")
+x.tick(14,"B","B",true,false)
+assert(ui.visible and ui.CurrentCheerFraction==1)
 print("Town and campaign sync OK")
