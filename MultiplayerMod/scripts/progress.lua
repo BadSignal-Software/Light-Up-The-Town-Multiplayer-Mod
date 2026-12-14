@@ -5,9 +5,18 @@ return function(api)
     local fields = { Coins="guid", SpentCoins="guid", OwnedDecorations="asset",
         OwnedClothing="asset" }
     local received, sent, nextPoll, nextHide, warned
-    local refresh
+    local refresh, resendAt
+    local serial=0
+    function P.testCoin()
+        serial=serial+1
+        -- Separate synthetic pickup per press. Use the normal shared spent ledger.
+        local id=string.format("%d:%d:%d:%d",1280660564,os.time()%2147483647,
+            math.random(1,2147483646),serial)
+        P.receive("Coins",id)
+        nextPoll=0
+    end
     function P.reset()
-        refresh = {}
+        refresh,resendAt = {},0
         received, sent, nextPoll, nextHide, warned = {}, {}, 0, 0, {}
     end
     P.reset()
@@ -191,6 +200,11 @@ return function(api)
         if not api.valid(save) then return end
         pcall(describe, save, "Save_User")
         if next(refresh) then refreshPurchases() end
+        -- Re-advertise ownership after staggered joins or a delayed save load.
+        if now>=resendAt then
+            sent.OwnedDecorations,sent.OwnedClothing=nil,nil
+            resendAt=now+10
+        end
         local coins = {}
         local spent = inspect(save, "SpentCoins")
         if not spent then return warn("SpentCoins","save field missing") end
