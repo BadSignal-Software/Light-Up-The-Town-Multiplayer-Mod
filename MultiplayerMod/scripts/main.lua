@@ -1,4 +1,4 @@
--- LUTTNet v0.12.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.12.1 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -1475,6 +1475,14 @@ end
 local function show_palette(comp, palette)
     local slot = bulb_slot(comp)
     if not slot then return end
+    if palette=="neon" then
+        local neon=findObj("/Game/Meshes/Decorations/M_Cable_Neon01.M_Cable_Neon01")
+        if isvalid(neon) and class_name(neon)=="Material" then
+            comp:SetMaterial(slot,neon)
+            return
+        end
+        palette=string.rep("8,2,14|",5).."8,2,14"
+    end
     local mat = findObj(lightDir .. "M_Light_VertexColor.M_Light_VertexColor")
     if not isvalid(mat) or class_name(mat) ~= "Material" then return end
     local inst = comp:CreateDynamicMaterialInstance(slot, mat, FName("None"))
@@ -1916,7 +1924,11 @@ local function describe_held(pawn)
     end)
     if sx then d.sx, d.sy, d.sz = sx, sy, sz end
     if path == heldLights then
-        d.palette = step("send:bulbs", function() return read_palette(comp) end)
+        if class_name(actor)=="BP_Item_Cable_StringLightNeon_C" then
+            d.palette="neon"
+        else
+            d.palette = step("send:bulbs", function() return read_palette(comp) end)
+        end
     end
     return d
 end
@@ -2389,4 +2401,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.12.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.12.1 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")

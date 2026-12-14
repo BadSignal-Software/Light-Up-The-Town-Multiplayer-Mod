@@ -66,9 +66,11 @@ assert(a[2]=="-"..fresh.g)
 h.leave(); assert(h.enter("A",{p,c})); finish(h)
 assert(#a==2)
 local function list(...)
-    return { ..., ForEach=function(self,cb)
+    local values={...}
+    values.ForEach=function(self,cb)
         for i,id in ipairs(self) do cb(i,{get=function() return id end}) end
-    end }
+    end
+    return values
 end
 local function save(key)
     return {CurrentLocation=key,UnlockedLocations=list("A"),CompletedFlags=list("Quest"),
@@ -97,7 +99,13 @@ assert(#toHost==2)
 current=host
 for _,v in ipairs(toHost) do y.receive(split(v),true,"A","B") end
 y.tick(3,"A","B",true,true)
-y.tick(4,"A","A",true,true)
+assert(#host.UnlockedLocations==1 and #host.CompletedFlags==1)
+for now=4,9 do
+    y.tick(now,"A","A",true,true)
+    -- Lua tables assigned to UE arrays are exposed as TArrays on subsequent reads.
+    host.UnlockedLocations=list(table.unpack(host.UnlockedLocations))
+    host.CompletedFlags=list(table.unpack(host.CompletedFlags))
+end
 assert(#host.UnlockedLocations==2 and host.UnlockedLocations[2]=="B")
 assert(#host.CompletedFlags==2 and host.CompletedFlags[2]=="Completed_A")
 current=guest
@@ -105,4 +113,7 @@ ui.CurrentCheerFraction=0.2
 for _,v in ipairs(toGuest) do x.receive(split(v),false,"A","A") end
 x.tick(5,"A","A",true,false)
 assert(ui.CurrentCheerFraction==0.75)
+ui.CurrentCheerFraction=1
+x.tick(7,"A","A",true,false)
+assert(ui.CurrentCheerFraction==1)
 print("Town and campaign sync OK")

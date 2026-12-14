@@ -1,9 +1,9 @@
 -- Location IDs belong to the user save. Several streets share one UWorld.
 return function(api)
     local C={}
-    local due,known,wanted,cheer,previous
+    local due,known,wanted,cheer
     function C.reset()
-        due,known,wanted,cheer,previous=0,nil,{},nil,nil
+        due,known,wanted,cheer=0,nil,{},nil
     end
     C.reset()
     local function name(v)
@@ -22,7 +22,7 @@ return function(api)
         local id=name(f[2])
         if not id then return end
         if f[1]=="unlock" or f[1]=="complete" then
-            wanted[f[1].."\t"..id]=true
+            wanted[f[1].."\t"..id]=wanted[f[1].."\t"..id] or { }
         elseif f[1]=="meter" and not host and key==id and peer==id then
             local n=tonumber(f[3])
             if n and n>=0 and n<=1 then cheer=n end
@@ -40,19 +40,21 @@ return function(api)
         end)
         return result
     end
-    -- Only call Blueprint functions whose reflected signature takes no arguments.
-    local function refresh(ui,method)
-        ui:GetClass():ForEachFunction(function(fn)
-            if fn:GetFName():ToString()==method then
-                local empty=true
-                fn:ForEachProperty(function() empty=false; return true end)
-                if empty then ui[method](ui) end
-                return true
-            end
+    -- Copy strings before changing the array. Never retain a UE element wrapper.
+    local function append(save,field,value)
+        local arr=save[field]
+        local copy={}
+        arr:ForEach(function(_,v)
+            local s=v:get()
+            copy[#copy+1]=type(s)=="string" and s or s:ToString()
         end)
+        assert(#copy==#arr,"partial save read")
+        for _,s in ipairs(copy) do if s==value then return end end
+        copy[#copy+1]=value
+        save[field]=copy
     end
     function C.travel()
-        cheer,previous=nil,nil
+        cheer=nil
     end
     function C.tick(now,key,peer,settled,host)
         if now<due or key=="-" then return end
@@ -67,27 +69,27 @@ return function(api)
             end
         end
         known=have
-        for entry in pairs(wanted) do
+        -- Let local gameplay finish first. Never dispatch a second full-cheer event.
+        for entry,p in pairs(wanted) do
             local kind,id=entry:match("^(%w+)\t(.+)$")
+            p.after=p.after or now+3
             if have[entry] then wanted[entry]=nil
-            elseif kind=="unlock" then save:AddUnlockedLocation(id)
-            elseif have["unlock\t"..id] then save:MarkLocationComplete(id) end
+            elseif settled and now>=p.after and (kind=="unlock" or have["unlock\t"..id]) then
+                p.after=now+10
+                if kind=="unlock" then append(save,"UnlockedLocations",id)
+                else append(save,"CompletedFlags","Completed_"..id) end
+                return
+            end
         end
-        if not settled then previous=nil; return end
+        if not settled or peer~=key then return end
         local ui=FindFirstOf("UI_CheerMeter_v2_C")
         if not api.valid(ui) then return end
-        if previous~=key then
-            refresh(ui,"CheckCheer")
-            previous=key
-        end
-        if peer~=key then return end
         local n=tonumber(ui.CurrentCheerFraction)
         if not n then return end
         if host and n>=0 and n<=1 then
             api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n))
-        elseif not host and cheer and math.abs(n-cheer)>0.001 then
+        elseif not host and cheer and cheer>0 and cheer<1 and n<1 and math.abs(n-cheer)>0.001 then
             ui.CurrentCheerFraction=cheer
-            refresh(ui,"Update_UI_Material")
         end
     end
     return C
