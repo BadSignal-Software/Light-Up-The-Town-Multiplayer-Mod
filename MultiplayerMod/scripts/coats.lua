@@ -23,21 +23,26 @@ return function(api)
     end
     local function body(actor)
         local cls=StaticFindObject("/Script/Engine.SkeletalMeshComponent")
-        local ok,list=pcall(function() return actor:GetComponentsByClass(cls) end)
-        if not ok or not list then list=actor:K2_GetComponentsByClass(cls) end
         local component,form
-        each(list,function(c)
+        local seen={}
+        local function inspect(c)
             if not api.valid(c) then return end
             local mesh
             pcall(function() mesh=c:GetSkeletalMeshAsset() end)
-            if not api.valid(mesh) then mesh=c.SkeletalMesh end
+            if not api.valid(mesh) then pcall(function() mesh=c.SkeletalMeshAsset end) end
+            if not api.valid(mesh) then pcall(function() mesh=c.SkeletalMesh end) end
             if not api.valid(mesh) then return end
             local id=api.path(mesh)
+            seen[#seen+1]=id
             for k in pairs(forms) do
                 if id==path(k,2) then component,form=c,k; return true end
             end
-        end)
-        return component,form
+        end
+        -- An unavailable method can return an empty placeholder without raising.
+        pcall(function() each(actor:K2_GetComponentsByClass(cls),inspect) end)
+        if not component then pcall(function() each(actor:GetComponentsByClass(cls),inspect) end) end
+        if not component then pcall(function() inspect(actor.Mesh) end) end
+        return component,form,table.concat(seen,", ",1,math.min(#seen,6))
     end
     local function slot(c)
         for i=0,c:GetNumMaterials()-1 do
@@ -57,9 +62,38 @@ return function(api)
     end
     local colors={"CustomColor1_5_87122BFA4224797534E40DAD772824E5",
         "CustomColor2_7_3AC69886451E7083673AC499A1522894","CustomColor3_9_8E64F3EE4947C5324EEFFA873C424850"}
+    -- The wardrobe selection exists even if the pawn's mesh isn't exposed.
+    local function savedCoat()
+        local gi=FindFirstOf("GameInstance_LUTT_C")
+        if not api.valid(gi) or not api.valid(gi.CurrentUserSave) then return end
+        local map=gi.CurrentUserSave.ClothingSectionToSlotMap
+        local line
+        local function visit(entry)
+            local id=api.path(entry.ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76)
+            for form in pairs(forms) do
+                if id==path(form,4) then
+                    local parts={}
+                    for i,key in ipairs(colors) do parts[i]="Color"..i.."="..rgb(entry[key]) end
+                    line="COAT\t"..form.."\t"..table.concat(parts,"\t")
+                    return true
+                end
+            end
+        end
+        if type(map.ForEach)=="function" then
+            map:ForEach(function(_,v)
+                local ok,entry=pcall(function() return v:get() end)
+                return visit(ok and entry or v)
+            end)
+        else
+            for _,entry in pairs(map) do if visit(entry) then break end end
+        end
+        return line
+    end
     local function capture(pawn)
-        local c,form=body(pawn)
-        if not c then return end
+        local ok,saved=pcall(savedCoat)
+        if ok and saved then return saved end
+        local c,form,seen=body(pawn)
+        if not c then return nil,"no starter slot or mesh: "..seen..(ok and "" or tostring(saved)) end
         local _,mat=slot(c)
         local parts={}
         -- Mirror the actual named colour overrides when available.
@@ -71,20 +105,12 @@ return function(api)
                 end
             end)
         end)
-        if #parts==0 then
-            local gi=FindFirstOf("GameInstance_LUTT_C")
-            each(gi.CurrentUserSave.ClothingSectionToSlotMap,function(entry)
-                if api.path(entry.ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76)==path(form,4) then
-                    for i,key in ipairs(colors) do parts[i]="Color"..i.."="..rgb(entry[key]) end
-                    return true
-                end
-            end)
-        end
         if #parts==0 then return end
         table.sort(parts)
         return "COAT\t"..form.."\t"..table.concat(parts,"\t")
     end
     local wanted,last,deadline,nextPoll,material,component,applied,warnings
+    local aliases={}
     local hidden,menuPoll=nil,0
     function C.reset()
         hidden,menuPoll=nil,0
@@ -106,11 +132,12 @@ return function(api)
     local function apply(proxy,pawn)
         if not wanted or not api.valid(proxy) or not api.safe(proxy) or
             proxy:GetAddress()==pawn:GetAddress() then return end
-        local c,form=body(proxy)
-        if not c then return "remote starter body not found" end
+        local c,form,seen=body(proxy)
+        if not c then return "remote starter body not found: "..seen end
         if c:GetOwner():GetAddress()~=proxy:GetAddress() then return end
         local index,current=slot(c)
-        if not index then return "coat material not found" end
+        if not index and c:GetNumMaterials()==1 then index,current=0,c:GetMaterial(0) end
+        if not index or not api.valid(current) then return "coat material not found" end
         local changed=form~=wanted.form
         if changed then
             local mesh=api.asset(path(wanted.form,2))
@@ -122,6 +149,15 @@ return function(api)
             or current:GetAddress()~=material:GetAddress() then
             local base=api.asset(path(wanted.form,3))
             if not api.valid(base) then return "material unavailable" end
+            aliases={}
+            pcall(function()
+                each(current.VectorParameterValues,function(item)
+                    local n=item.ParameterInfo.Name:ToString()
+                    local lower=n:lower()
+                    local i=lower:match("([123])%D*$")
+                    if i and lower:find("colou?r") then aliases[i]=n end
+                end)
+            end)
             material=c:CreateDynamicMaterialInstance(index,base,FName("None"))
             if not api.valid(material) then return "material creation failed" end
             component=c:GetAddress()
@@ -131,6 +167,7 @@ return function(api)
             material:SetVectorParameterValue(FName(name),value)
             local i=name:match("^Color([123])$")
             if i then
+                if aliases[i] then material:SetVectorParameterValue(FName(aliases[i]),value) end
                 material:SetVectorParameterValue(FName("Color0"..i),value)
                 material:SetVectorParameterValue(FName("CustomColor"..i),value)
             end
@@ -167,9 +204,9 @@ return function(api)
         if hidden then return end
         if now<nextPoll or not api.valid(pawn) then return end
         nextPoll=now+0.5
-        local ok,line=pcall(capture,pawn)
+        local ok,line,why=pcall(capture,pawn)
         if not ok then warn(line)
-        elseif not line then warn("no local starter coat colours")
+        elseif not line then warn(why or "no local starter coat colours")
         elseif line~=last or now>=deadline then
             if line~=last then api.log("coat sent %s",line) end
             api.send(line)
