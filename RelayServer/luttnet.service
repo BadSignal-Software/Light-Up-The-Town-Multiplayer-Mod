@@ -1,0 +1,20 @@
+[Unit]
+Description=Light Up The Town room relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=luttnet
+Group=luttnet
+WorkingDirectory=/opt/luttnet
+ExecStart=/opt/luttnet/venv/bin/python -Bu /opt/luttnet/server.py
+Restart=always
+RestartSec=4
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
