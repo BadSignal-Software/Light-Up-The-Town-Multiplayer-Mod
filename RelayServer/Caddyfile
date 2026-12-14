@@ -1,7 +1,7 @@
 luttnet.duckdns.org {
     tls {
         issuer acme {
-            disable_http_challenge
+            disable_tlsalpn_challenge
         }
     }
 
