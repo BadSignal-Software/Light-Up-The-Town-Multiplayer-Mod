@@ -1,4 +1,4 @@
--- LUTTNet v0.11.7 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.11.8 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -2035,8 +2035,23 @@ local progress = require("progress")({
 local pauseProgress = io.open(BASE .. "pause_progress.txt", "r")
 if pauseProgress then pauseProgress:close(); log("progress paused for this session") end
 
+-- Changing outfits can invalidate an attachment without changing the
+-- equipped item ID. Defer rebuilding until the character mesh settles.
+local function refreshWardrobeHands(closed)
+    if closed then
+        -- Read the equipped actor again, even if the same lights returned.
+        lastIdent, lastHeldKey = nil, ""
+        lastDetectAt = -1
+    end
+    if heldWanted and CFG.sync_held_item and CFG.held_show then
+        heldDirty = true
+        heldRetryAt = math.max(heldRetryAt, os.clock() + 0.25)
+    end
+end
+
 local coats = require("coats")({
-    valid=isvalid, safe=safeProxy, asset=findObj, path=objPath, send=send, log=log
+    valid=isvalid, safe=safeProxy, asset=findObj, path=objPath, send=send, log=log,
+    refreshHands=refreshWardrobeHands
 })
 local travel = { map = "-", peer = "-" }
 function travel.reset()
@@ -2308,4 +2323,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.11.7 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.11.8 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
