@@ -28,7 +28,10 @@ function FindAllOf() return {{IsVisible=function() return open end,IsInViewport=
 local pawn,localBody=actor(1)
 local proxy,remote=actor(2)
 local sent={}
-local C=build({log=function() end,valid=function(x) return x~=nil end,
+local swaps,closes=0,0
+local C=build({refreshHands=function(closed)
+    if closed then closes=closes+1 else swaps=swaps+1 end
+end,log=function() end,valid=function(x) return x~=nil end,
     safe=function() return true end,asset=StaticFindObject,path=StaticFindObject,
     send=function(x) sent[#sent+1]=x end})
 C.receive({"sweater","Color1=0,0,1"})
@@ -125,3 +128,50 @@ C.receive({"coat","Color1=0,0,1"})
 C.tick(14,pawn,proxy)
 assert(remote.mat.CustomColor1.B==1 and not localBody.mat.CustomColor1)
 print("palette changes and manager-only proxy passed")
+
+local before=swaps
+C.receive({"coat","Color1=0,0,1"})
+C.tick(15,pawn,proxy)
+assert(swaps==before,"repeat colour packet rebuilt the lights")
+C.receive({"sweater","Color1=1,0,0"})
+C.tick(16,pawn,proxy)
+assert(swaps==before+1,"coat swap did not refresh the held item")
+C.tick(17,pawn,proxy)
+assert(swaps==before+1 and closes==1,"unexpected repeated wardrobe refresh")
+print("wardrobe hand events passed")
+
+-- Exercise the real delayed rebuild logic with a simulated game clock.
+local main=assert(io.open("MultiplayerMod/scripts/main.lua"))
+local src=main:read("*a")
+main:close()
+local function extract(name)
+    return assert(src:match("local function "..name.."%b()[^\n]*\n.-\nend"))
+end
+assert(load([[
+local now,builds=0,0
+local os={clock=function() return now end}
+local CFG={sync_held_item=true,held_show=true}
+local puppet,puppetBornAt={},-2
+local lastIdent,lastHeldKey,lastDetectAt="lights","lights",0
+local heldWanted,heldRetryAt,heldDirty={},0,false
+local function isvalid(a) return a~=nil end
+local function build_held_visual() builds=builds+1 end
+]]..extract("refreshWardrobeHands").."\n"..extract("update_held_visual")..[[
+ 
+refreshWardrobeHands(false)
+update_held_visual()
+assert(builds==0 and lastIdent=="lights")
+now=0.3
+update_held_visual()
+update_held_visual()
+assert(builds==1)
+refreshWardrobeHands(true)
+assert(not lastIdent and lastHeldKey=="")
+now=0.6
+update_held_visual()
+assert(builds==2)
+heldWanted=nil
+refreshWardrobeHands(false)
+assert(not heldDirty)
+print("delayed held light recovery passed")
+]]))()
