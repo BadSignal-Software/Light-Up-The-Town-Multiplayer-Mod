@@ -2085,7 +2085,19 @@ town = require("town")({
 })
 campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
+-- Temporary multiplayer testing shortcut. Only queue work from input callbacks.
+do
+    local function grant()
+        if connected and travel.ready and town.ready() and not pauseProgress then
+            travel.grants=(travel.grants or 0)+1
+        end
+    end
+    for _,key in ipairs({0xBB,0x6B}) do -- UK +/= key and keypad +
+        pcall(RegisterKeyBind,key,{ModifierKey.CONTROL},grant)
+    end
+end
 function travel.reset()
+    travel.grants=0
     town.leave()
     campaign.travel()
     travel.retry = 0
@@ -2149,6 +2161,10 @@ local function handle(line)
         return
     end
     if connected and travel.role then
+        if kind=="OWN" then
+            if town.ready() and not pauseProgress then progress.receive(f[1],f[2]) end
+            return
+        end
         if kind=="CAMP2" then
             if town.ready() and not pauseProgress then campaign.receive(f,town.host(),travel.map,travel.peer) end
             return
@@ -2381,7 +2397,11 @@ on_tick = function()
             end
         end
         if not travel.ready then return end
-        if together and not pauseProgress then progress.tick(now) end
+        if (travel.grants or 0)>0 then
+            travel.grants=travel.grants-1
+            progress.testCoin()
+        end
+        if not pauseProgress and (town.ready() or together) then progress.tick(now) end
         if tick % 3 == 0 then
             if together then send_position() end
             flush_dirty()
