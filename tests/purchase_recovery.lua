@@ -46,3 +46,37 @@ b.SpentCoins={b.Coins[1]}
 guest.tick(16)
 assert(#b.Coins==0)
 print("purchase recovery and test coin passed")
+
+local scans,hidden=0,0
+local function coin(id)
+    return {CoinGUID=id,GetClass=function() error("unexpected reflection") end,
+        SetActorEnableCollision=function(self,v) self.collision=v end,
+        SetActorHiddenInGame=function(self,v) self.bHidden=v; hidden=hidden+1 end}
+end
+local one,two=coin("1:2:3:4"),coin("5:6:7:8")
+local actors={one,two}
+function FindAllOf(class)
+    if class=="BP_Coin_C" then scans=scans+1; return actors end
+    return {}
+end
+current=save()
+guest.reset()
+guest.receive("Coins",one.CoinGUID)
+guest.tick(20)
+assert(one.bHidden and one.collision==false and not two.bHidden)
+for t=21,34 do guest.tick(t) end
+assert(scans==2 and hidden==1)
+guest.receive("Coins",two.CoinGUID)
+guest.tick(35)
+assert(two.bHidden and hidden==2)
+guest.reset()
+actors={}
+guest.tick(36)
+local late=coin(one.CoinGUID)
+actors={late}
+guest.tick(38)
+assert(late.bHidden and late.collision==false)
+local before=scans
+for i=1,1330 do guest.tick(38+i*0.5) end
+assert(scans-before==44 and hidden==3)
+print("coin travel and 665 seconds idle passed",scans-before)
