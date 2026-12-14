@@ -81,3 +81,47 @@ C.receive(packet)
 C.tick(10,pawn,proxy)
 assert(remote.mesh:find("DefaultCoat_SweaterVersion") and remote.mat.Color1.R==1 and remote.mat.Color2.B==1)
 print("both saved forms passed")
+
+-- Reproduce the live failure: the save slot stays at its default, while
+-- the per-item selection changes. The root mesh has no coat material.
+local function map(key,value)
+    return {ForEach=function(_,cb)
+        cb({get=function() return key end},{get=function() return value end})
+    end}
+end
+local coat=asset("CI_Body_DEFAULT")
+entry.ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76=coat
+local selection={
+    Color1_7_2CA0666F490B1E8092E29194D9C91D4C=33,
+    Color2_8_F88F4BC7459DD31F68F9D7A6346474DB=0,
+    Color3_9_D5BC757044E0DDA65F5748BFEFB88955=0
+}
+save.ClothingCustomizations=map(coat,selection)
+save.ColorPalette={Colors={ForEach=function(_,cb)
+    for i=0,34 do
+        local col={R=i==33 and 0.0812049 or 0,G=i==33 and 0.739583 or 0,B=i==0 and 1 or 0}
+        cb(i+1,{get=function() return col end})
+    end
+end}}
+local rootMesh={GetSkeletalMeshAsset=function() return "/Game/Meshes/Characters/Player/NoFur/Playerv18_NoFur.Playerv18_NoFur" end}
+function proxy:GetComponentsByClass() return {rootMesh} end
+proxy.Mesh=rootMesh
+proxy.CustomClothingManager={SectionToMeshMap=map(0,remote)}
+C.reset()
+C.tick(11,pawn,proxy)
+local green=sent[#sent]
+assert(green:find("Color1=0.08120",1,true) and green:find("0.73958",1,true))
+assert(green:find("Color2=0.00000,0.00000,1.00000",1,true))
+selection.Color1_7_2CA0666F490B1E8092E29194D9C91D4C=0
+C.tick(12,pawn,proxy)
+assert(sent[#sent]~=green and sent[#sent]:find("Color1=0.00000,0.00000,1.00000",1,true))
+function remote.mat:K2_GetVectorParameterValue(n) return self[n] end
+C.receive({"coat","Color1=1,0,0"})
+C.tick(13,pawn,proxy)
+assert(remote.mesh==asset("DefaultOutfitBody"))
+assert(remote.mat.CustomColor1.R==1 and not localBody.mat.CustomColor1)
+assert(entry[keys[1]].R==1 and selection.Color1_7_2CA0666F490B1E8092E29194D9C91D4C==0)
+C.receive({"coat","Color1=0,0,1"})
+C.tick(14,pawn,proxy)
+assert(remote.mat.CustomColor1.B==1 and not localBody.mat.CustomColor1)
+print("palette changes and manager-only proxy passed")
