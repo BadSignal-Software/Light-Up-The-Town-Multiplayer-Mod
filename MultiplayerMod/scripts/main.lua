@@ -194,6 +194,14 @@ local function decode_curve(str)
     return arr
 end
 
+local function is_neon(f)
+    return f[18]=="/Game/Blueprints/DecorationData/Cables/StringLights/DS_StringLight_Neon.DS_StringLight_Neon"
+end
+
+local function neon_material()
+    return findObj("/Game/Meshes/Decorations/M_Cable_Neon01.M_Cable_Neon01")
+end
+
 local function build_info(f)
     local cls = findObj(f[2])
     if not cls then return nil, "class not found: " .. tostring(f[2]) end
@@ -212,6 +220,7 @@ local function build_info(f)
     }
     local style = findObj(f[18])
     if f[2] == PROP and not style then return nil, "prop style not found: " .. tostring(f[18]) end
+    if is_neon(f) and not style then return nil, "neon style unavailable" end
     if style then info[F.style] = style end
     if CFG.send_particles and f[20] and f[20] ~= "-" then
         info[F.part] = decode_curve(f[20])
@@ -739,7 +748,22 @@ local function check_cable_shape(actor, p, finish)
     local raw, reason, comp = live_curve({[F.actor]=actor})
     if not raw then return "curve-unreadable: " .. tostring(reason) end
     local live, sent = decode_curve(raw), decode_curve(f[20])
+    -- Neon uses the cable surface itself. Keep its native material when
+    -- present and restore the tube on remotely created segments.
+    if is_neon(f) and not p.neonReady then
+        local material=neon_material()
+        if material then
+            local current=objPath(comp:GetMaterial(0)) or ""
+            if not current:find("M_Cable_Neon01",1,true) then comp:SetMaterial(0,material) end
+            comp:SetHiddenInGame(false,false)
+            comp:SetVisibility(true,false)
+            p.neonReady=true
+        end
+    end
     if #live < 3 or #sent < 3 then return "curve-too-short" end
+    -- An approximate arc should only repair broken endpoints. Preserve the
+    -- game's own bends around scenery when both anchors already match.
+    if is_neon(f) and f[21]=="approx" and anchored(raw,f) then return "neon-anchored" end
     local target = match_particle_count(sent, #live)
     if p.swing then return swing_step(actor, comp, p, target, finish) end
     local worst = 0
@@ -828,7 +852,7 @@ local function verify_placements(finish, onlyGuid)
                 p.scaleChecked, status = true, "recheck"
             end
         elseif status == "spawned" and CFG.send_particles and cache[g] == f and f.received
-            and f[2]:find("Cable", 1, true) and f[21] ~= "approx" and anchored(f[20], f) then
+            and f[2]:find("Cable", 1, true) and (f[21] ~= "approx" or is_neon(f)) and anchored(f[20], f) then
             applying = true
             local read, result = pcall(check_cable_shape, actors[g], p, finish)
             applying = false
@@ -1484,12 +1508,19 @@ local function show_palette(comp, palette)
     local slot = bulb_slot(comp)
     if not slot then return end
     if palette=="neon" then
-        local neon=findObj("/Game/Meshes/Decorations/M_Cable_Neon01.M_Cable_Neon01")
-        if isvalid(neon) and class_name(neon)=="Material" then
-            comp:SetMaterial(slot,neon)
-            return
+        -- BP_Item_Cable_StringLightNeon shares HeldCableSK with regular
+        -- lights, but overrides the cable and bulb slots independently.
+        local cable=comp:GetMaterialIndex(FName("M_CableBase"))
+        if (not cable or cable<0) and comp:GetNumMaterials()==2 then cable=1-slot end
+        local tube=neon_material()
+        local hide=findObj("/Engine/Engine_MI_Shaders/Instances/M_Shader_SimpleTranslucent_Invis.M_Shader_SimpleTranslucent_Invis")
+        if cable and cable>=0 and cable~=slot and isvalid(tube) and isvalid(hide) then
+            comp:SetMaterial(cable,tube)
+            comp:SetMaterial(slot,hide)
+        else
+            log("held neon: cable slot or material missing")
         end
-        palette=string.rep("8,2,14|",5).."8,2,14"
+        return
     end
     local mat = findObj(lightDir .. "M_Light_VertexColor.M_Light_VertexColor")
     if not isvalid(mat) or class_name(mat) ~= "Material" then return end
