@@ -58,3 +58,26 @@ open=false
 C.tick(7,pawn,proxy)
 assert(proxy.hidden==false)
 print("wardrobe passed")
+
+-- No discoverable local mesh. Exercise both reflected and plain save maps.
+local entry={ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76=asset("CI_Body_DEFAULT")}
+local keys={"CustomColor1_5_87122BFA4224797534E40DAD772824E5","CustomColor2_7_3AC69886451E7083673AC499A1522894","CustomColor3_9_8E64F3EE4947C5324EEFFA873C424850"}
+for i,k in ipairs(keys) do entry[k]={R=0,G=0,B=1} end
+local save={ClothingSectionToSlotMap=list(entry)}
+function FindFirstOf() return {CurrentUserSave=save} end
+function pawn:GetComponentsByClass() return {} end
+C.reset()
+C.tick(8,pawn,proxy)
+assert(sent[#sent]=="COAT\tcoat\tColor1=0.00000,0.00000,1.00000\tColor2=0.00000,0.00000,1.00000\tColor3=0.00000,0.00000,1.00000")
+entry[keys[1]]={R=1,G=0,B=0}
+save.ClothingSectionToSlotMap={[0]=entry}
+entry.ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76=root.."Default_SweaterVersion/CL_DefaultCoatSweaterVersion.CL_DefaultCoatSweaterVersion"
+C.tick(9,pawn,proxy)
+assert(sent[#sent]:find("COAT\tsweater\tColor1=1.00000,0.00000,0.00000",1,true))
+local packet={}
+for field in sent[#sent]:gmatch("[^\t]+") do packet[#packet+1]=field end
+table.remove(packet,1)
+C.receive(packet)
+C.tick(10,pawn,proxy)
+assert(remote.mesh:find("DefaultCoat_SweaterVersion") and remote.mat.Color1.R==1 and remote.mat.Color2.B==1)
+print("both saved forms passed")
