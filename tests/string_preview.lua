@@ -1,0 +1,43 @@
+-- Run from the repository root with Lua 5.3+.
+local file=assert(io.open("MultiplayerMod/scripts/main.lua","rb"))
+local source=file:read("*a")
+file:close()
+local function extract(name)
+    return assert(source:match("local function "..name.."%b()%s*.-\nend"))
+end
+local now,placed=0,{}
+local env
+env=setmetatable({
+    os={clock=function() return now end}, ZERO_GUID="0:0:0:0",
+    checks={},pending={},cache={},lastCore={},gone={},joinExisting={},
+    anchored=function() return true end,
+    apply_upsert=function(f)
+        placed[#placed+1]=f
+        env.lastCore[f[1]]=true
+        return true
+    end
+},{__index=_G})
+local queue,step=assert(load(extract("queue_upsert").."\n"..extract("process_pending")..
+    "\nreturn queue_upsert,process_pending","queue","t",env))()
+local function cable(g,par,x,mode)
+    return {g,"BP_Decoration_Cable_C",0,0,0,1,10,0,0,1,1,1,x,0,0,500,par,
+        "/Game/Cables/StringLights/Test","adj","curve",mode}
+end
+local root=env.ZERO_GUID
+local a,b="1:2:3:4","2:3:4:5"
+queue(cable(a,root,14224,"approx"),false)
+now=0.71; step(1)
+assert(#placed==0)
+now=0.95; queue(cable(a,root,15737,"throw"),false)
+now=1.12; step(1)
+assert(#placed==1 and placed[1][13]==15737)
+queue(cable(b,a,14398,"approx"),false)
+now=2.01; step(1)
+assert(#placed==1)
+queue(cable(b,a,17202,"throw"),false)
+now=2.2; step(1)
+assert(#placed==2 and placed[2][17]==a and placed[2][13]==17202)
+queue(cable("3:4:5:6",root,40,"approx"),false)
+now=4.1; step(1)
+assert(#placed==3)
+print("String preview coalescing and fallback passed")
