@@ -387,6 +387,34 @@ local function match_prop(actor, f)
     return string.format("%s-scale-%s %.3f/%.3f%s",visible and "mesh" or "actor",result,v.X,target.X,variant)
 end
 
+-- A saved neon chain can be ordered from the far anchor, or stop just
+-- short of the sockets. Preserve its bends instead of substituting an arc.
+local function fit_neon_curve(raw,f)
+    if not raw or raw=="-" then return end
+    local pts=decode_curve(raw)
+    local n=#pts
+    if n<3 or n>512 then return end
+    local function offset(p,j)
+        local x,y,z=f[j]-p.X,f[j+1]-p.Y,f[j+2]-p.Z
+        return {x,y,z,d=x*x+y*y+z*z}
+    end
+    local a,b=offset(pts[1],7),offset(pts[n],13)
+    local c,d=offset(pts[n],7),offset(pts[1],13)
+    local reverse=c.d+d.d<a.d+b.d
+    if reverse then a,b=c,d end
+    local limit=math.min(25,(tonumber(f[16]) or 0)*0.1)
+    if math.max(a.d,b.d)>limit*limit then return end
+    local out={}
+    for i=1,n do
+        local p=pts[reverse and n+1-i or i]
+        local t=(i-1)/(n-1)
+        out[i]=string.format("%.2f,%.2f,%.2f",p.X+a[1]*(1-t)+b[1]*t,
+            p.Y+a[2]*(1-t)+b[2]*t,p.Z+a[3]*(1-t)+b[3]*t)
+    end
+    local curve=table.concat(out,"|")
+    if anchored(curve,f) then return curve end
+end
+
 local function capture(info, core, fresh)
     local f = split_tab(core)
     f[20] = particles(info)
@@ -396,6 +424,10 @@ local function capture(info, core, fresh)
     end
     if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         local ok, live, reason = pcall(live_curve, info)
+        if is_neon(f) and not (ok and anchored(live,f)) then
+            local fitted=(ok and fit_neon_curve(live,f)) or fit_neon_curve(f[20],f)
+            if fitted then ok,live=true,fitted end
+        end
         if ok and anchored(live, f) then
             f[20] = live
             if fresh then vlog("cable %s: using live particles", f[1]) end
@@ -1504,7 +1536,38 @@ local function read_palette(comp)
     if lit then return table.concat(colors, "|") end
 end
 
+-- Only transmit slot roles, never asset paths supplied by a peer.
+local function neon_layout(comp)
+    local n=comp:GetNumMaterials()
+    if n<2 or n>8 then return "neon" end
+    local roles={}
+    for i=0,n-1 do
+        local path=objPath(comp:GetMaterial(i)) or ""
+        roles[i+1]=path:find("Translucent_Invis",1,true) and "h"
+            or path:find("M_Cable_Neon01",1,true) and "t" or "-"
+    end
+    local layout=table.concat(roles)
+    -- A dynamic material can have a transient name. With only two slots
+    -- the invisible one unambiguously identifies its counterpart.
+    if n==2 and layout:find("h") and layout:find("-") then layout=layout:gsub("-","t") end
+    if layout:find("t") and layout:find("h") then return "neon:"..layout end
+    return "neon"
+end
+
 local function show_palette(comp, palette)
+    local layout=palette and palette:match("^neon:([ht%-]+)$")
+    if layout and #layout<=8 and #layout==comp:GetNumMaterials() and layout:find("t") and layout:find("h") then
+        local tube=neon_material()
+        local hide=findObj("/Engine/Engine_MI_Shaders/Instances/M_Shader_SimpleTranslucent_Invis.M_Shader_SimpleTranslucent_Invis")
+        if isvalid(tube) and isvalid(hide) then
+            for i=1,#layout do
+                local role=layout:sub(i,i)
+                if role~="-" then comp:SetMaterial(i-1,role=="t" and tube or hide) end
+            end
+            return
+        end
+    end
+    if layout then palette="neon" end
     local slot = bulb_slot(comp)
     if not slot then return end
     if palette=="neon" then
@@ -1964,7 +2027,7 @@ local function describe_held(pawn)
     if sx then d.sx, d.sy, d.sz = sx, sy, sz end
     if path == heldLights then
         if class_name(actor)=="BP_Item_Cable_StringLightNeon_C" then
-            d.palette="neon"
+            d.palette=step("send:neon",function() return neon_layout(comp) end) or "neon"
         else
             d.palette = step("send:bulbs", function() return read_palette(comp) end)
         end
