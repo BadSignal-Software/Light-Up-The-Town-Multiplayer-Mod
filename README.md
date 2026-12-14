@@ -64,6 +64,8 @@ Use the same version of the mod on both PCs. The room feature requires a running
 - [ ] **Cutscene & Dialogue Sync:** Sync in-game cutscenes (e.g., walking into the antique store) and NPC interactions/voicelines (e.g., talking to Chuck on the tutorial house) for everyone.
 - [ ] **Improved Light Physics & Hand Sway:** Better physics for string lights, including dynamic movement/sway when holding lights in your hand.
 - [ ] **Extra Decoration Sync:** Full support for smaller details like tinsel and baubles.
+- [ ] **Better Save Management:** So multiplayer saves are seperate from normal saves
+- [ ] **Overall Multiplayer Experience:** Improve Clunky UI with bad buttons. Make usernames Steam Usernames only and add a custom username floating above people's head.
 
 ### 🔮 Future Quality-of-Life & Polish
 - [ ] Polish held neon and the shape of strands loaded after map travel
