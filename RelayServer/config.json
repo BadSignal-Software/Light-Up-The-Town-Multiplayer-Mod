@@ -1,0 +1,6 @@
+{
+  "port": 8765,
+  "max_rooms": 50,
+  "idle_seconds": 600,
+  "attempts_per_minute": 24
+}
