@@ -1,0 +1,297 @@
+// Windows room helper. Loaded by Windows PowerShell in a background process.
+// One writer for commands (Lua), one for status (this process). Never pass
+// player text or network messages to the command shell.
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+public sealed class RoomClient
+{
+    const string Live="room.live", Command="room.command", Status="room.status";
+    const string Inbox="luttnet_in.txt", Outbox="luttnet_out.txt";
+    static readonly Encoding Utf8=new UTF8Encoding(false,true);
+    readonly Stopwatch clock=Stopwatch.StartNew();
+    readonly byte[] buffer=new byte[262144];
+    readonly byte[] lines=new byte[65536];
+    string instance, role="-", name="-", code="-", peer="-", ticket="-", phase="idle";
+    string notice="-", ping="-", peerPing="-", lastStatus="";
+    long serial, offset, nextPing, lastReply, nextStatus, retryAt, nextLive;
+    int used, retries;
+    bool playing, loaded;
+    Uri endpoint;
+    ClientWebSocket socket;
+    Task<WebSocketReceiveResult> receiving;
+    Task connecting;
+    long Now { get {return clock.ElapsedMilliseconds;} }
+
+    static string Read(string file)
+    {
+        try {return File.ReadAllText(file,Utf8).Trim();}
+        catch(IOException) {return "";}
+    }
+
+    void Notify(string text) {notice=text; serial++;}
+
+    void Publish()
+    {
+        string s=String.Join("\t",instance,phase,role,code,name,peer,ping,peerPing,
+                             serial.ToString(),notice,ticket);
+        if(s==lastStatus && Now<nextStatus) return;
+        try {
+            File.WriteAllText(Status+".tmp",s+"\n",Utf8);
+            if(File.Exists(Status)) File.Replace(Status+".tmp",Status,null);
+            else File.Move(Status+".tmp",Status);
+            File.WriteAllText("room.beat",instance+"\t"+Now,Utf8);
+            lastStatus=s; nextStatus=Now+2000;
+        } catch(IOException) { } // Lua may have the old file open briefly.
+    }
+
+    static void Backup()
+    {
+        string saved=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                  "LightUpTheTown","Saved");
+        string[] paths=Directory.GetFiles(Path.Combine(saved,"SaveGames"),"*.sav");
+        if(paths.Length==0) throw new IOException("Missing saves");
+        string dir=Path.Combine(saved,"LUTTNet-backup-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")
+                                +"-"+Guid.NewGuid().ToString("N").Substring(0,8));
+        Directory.CreateDirectory(dir);
+        foreach(string p in paths) {
+            var before=new FileInfo(p);
+            long len=before.Length;
+            DateTime when=before.LastWriteTimeUtc;
+            File.Copy(p,Path.Combine(dir,before.Name));
+            before.Refresh();
+            if(len==0 || len!=before.Length || when!=before.LastWriteTimeUtc)
+                throw new IOException("Save changed");
+        }
+    }
+
+    void EndPlay()
+    {
+        if(playing) {
+            File.AppendAllText(Inbox,"BYE\n",Utf8);
+            playing=false;
+        }
+        peer="-"; ticket="-"; peerPing="-";
+    }
+
+    void Disconnect()
+    {
+        if(socket!=null) {socket.Abort(); socket.Dispose(); socket=null;}
+        receiving=null; connecting=null; used=0; ping="-";
+        EndPlay();
+    }
+
+    void Finish(string reason)
+    {
+        Disconnect();
+        phase="idle"; role="-"; code="-"; retryAt=0;
+        Notify(reason);
+    }
+
+    void Send(string msg)
+    {
+        byte[] data=Utf8.GetBytes(msg);
+        using(var timeout=new CancellationTokenSource(5000))
+            socket.SendAsync(new ArraySegment<byte>(data),WebSocketMessageType.Text,true,
+                             timeout.Token).GetAwaiter().GetResult();
+    }
+
+    void Connect()
+    {
+        string url=Read("room_url.txt");
+        if(!Uri.TryCreate(url,UriKind.Absolute,out endpoint) ||
+           (endpoint.Scheme!="wss" && !(endpoint.Scheme=="ws" && endpoint.IsLoopback))) {
+            Finish("config");return;
+        }
+        socket=new ClientWebSocket();
+        socket.Options.KeepAliveInterval=TimeSpan.FromSeconds(12);
+        lastReply=Now;
+        connecting=socket.ConnectAsync(endpoint,CancellationToken.None);
+        phase="connecting";
+    }
+
+    void Lost()
+    {
+        Disconnect();
+        if(role=="-" || ++retries>3) {Finish("offline");return;}
+        phase="retry"; retryAt=Now+retries*2000;
+        if(role=="host") code="-";
+        Notify("retry");
+    }
+
+    void HandleCommand()
+    {
+        if(!File.Exists(Command)) return;
+        string line=Read(Command);
+        if(line=="") return;
+        File.Delete(Command);
+        string[] f=line.Split('\t');
+        if(f.Length<2 || f[0]!=instance) return;
+        string cmd=f[1];
+        if(cmd=="EXIT") {
+            if(socket!=null && socket.State==WebSocketState.Open)
+                try {Send("EXIT");} catch(Exception) { }
+            Finish("closed"); return;
+        }
+        if(cmd=="COPY" && code!="-") {
+            try {Clipboard.SetText(code);Notify("copied");}
+            catch(Exception) {Notify("clipboard");}
+            return;
+        }
+        if(phase=="idle" && (cmd=="host" || cmd=="join") && f.Length==4) {
+            if(!Regex.IsMatch(f[2],@"^[a-zA-Z0-9 _-]{1,18}$") ||
+               (cmd=="join" && !Regex.IsMatch(f[3],@"^[0-9]{6}$"))) {
+                Notify("invalid");return;
+            }
+            name=f[2]; code=cmd=="host"?"-":f[3]; role=cmd;
+            retries=0;
+            Notify("connecting"); Connect();return;
+        }
+        if(role=="host" && ticket!="-" && f.Length==3 && f[2]==ticket &&
+           (cmd=="ACCEPT" || cmd=="DENY" || cmd=="KICK")) Send(cmd+"\t"+ticket);
+    }
+
+    void Message(string msg)
+    {
+        string[] f=msg.Split(new char[]{'\t'},3);
+        if(f.Length<2) throw new IOException();
+        switch(f[0]) {
+        case "ROOM":
+            code=f[1]; phase="room"; Notify("created"); break;
+        case "WAIT":
+            phase="wait"; Notify("requested");break;
+        case "ASK":
+            peer=f[1]; ticket=f[2]; phase="ask"; Notify("request");break;
+        case "PAIR":
+            peer=f[1]; ticket=f[2]; phase="loading"; Notify("paired");break;
+        case "START":
+            if(f[1]!=ticket || phase!="ready") throw new IOException();
+            File.WriteAllText(Outbox,"",Utf8);
+            File.WriteAllText(Inbox,"HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n",Utf8);
+            offset=0; playing=true; phase="playing"; retries=0; Notify("playing");break;
+        case "DATA":
+            if(playing && f[1]==ticket) {
+                // Preserve local ownership of session markers even on a custom relay.
+                foreach(string row in f[2].Split('\n')) {
+                    if(row.Length>32768 || row.IndexOf('\r')>=0 || row.IndexOf('\0')>=0 ||
+                       !Regex.IsMatch(row,@"^(WORLD|TOWN2|CAMP2|P|H|T|ACK|COAT|OWN|BEGIN2|ROW2|END2|EDIT2|REQUEST2)\t"))
+                        throw new IOException();
+                }
+                File.AppendAllText(Inbox,f[2]+"\n",Utf8);
+            }
+            break;
+        case "PONG":
+            lastReply=Now;
+            ping=Math.Max(0,Now-Int64.Parse(f[1])).ToString();
+            break;
+        case "PEERPING": peerPing=f[1];break;
+        case "LEFT": EndPlay(); phase="room"; Notify(f[1]);break;
+        case "END": Finish(f[1]);break;
+        default: throw new IOException();
+        }
+    }
+
+    void PumpOut()
+    {
+        using(var file=new FileStream(Outbox,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)) {
+            if(file.Length<offset) throw new IOException();
+            if(file.Length==offset) return;
+            file.Position=offset;
+            int count=file.Read(lines,0,lines.Length), end=0, rows=0;
+            for(int i=0;i<count;i++) {
+                if(lines[i]!=10) continue;
+                end=i+1;
+                if(++rows==256) break;
+            }
+            if(end==0) {
+                if(count==lines.Length) throw new IOException();
+                return;
+            }
+            string body=Utf8.GetString(lines,0,end).Replace("\r\n","\n").TrimEnd('\n');
+            if(body.Length>0) Send("DATA\t"+ticket+"\t"+body);
+            offset+=end;
+        }
+    }
+
+    void Pump()
+    {
+        if(phase=="retry" && Now>=retryAt) Connect();
+        if(socket==null) return;
+        if(Now-lastReply>16000) throw new IOException("timeout");
+        if(connecting!=null) {
+            if(!connecting.IsCompleted) return;
+            connecting.GetAwaiter().GetResult(); connecting=null;
+            Send("OPEN\t1\t"+role+"\t"+name+"\t"+code);
+            nextPing=0;
+        }
+        for(int i=0;i<16 && socket!=null;i++) {
+            if(receiving==null)
+                receiving=socket.ReceiveAsync(new ArraySegment<byte>(buffer,used,buffer.Length-used),CancellationToken.None);
+            if(!receiving.IsCompleted) break;
+            var r=receiving.GetAwaiter().GetResult(); receiving=null;
+            if(r.MessageType!=WebSocketMessageType.Text) throw new IOException();
+            used+=r.Count;
+            if(r.EndOfMessage) {string text=Utf8.GetString(buffer,0,used);used=0;Message(text);}
+            else if(used==buffer.Length) throw new IOException();
+        }
+        if(socket==null) return;
+        if(Now>=nextPing) {
+            Send("PING\t"+Now+"\t"+(ping=="-"?"0":ping)); nextPing=Now+3000;
+        }
+        if(phase=="loading" && loaded) {
+            try {Backup();}
+            catch(Exception) {Finish("backup");return;}
+            Send("READY\t"+ticket); phase="ready"; Notify("ready");
+        }
+        if(playing) PumpOut();
+    }
+
+    void Loop()
+    {
+        instance=Read(Live).Split('\t')[0];
+        if(instance.Length==0) return;
+        Notify("idle");
+        try {
+            while(true) {
+                if(Now>=nextLive) {
+                    nextLive=Now+500;
+                    if((DateTime.UtcNow-File.GetLastWriteTimeUtc(Live)).TotalSeconds>90) break;
+                    string live=Read(Live);
+                    if(live!="" && live.Split('\t')[0]!=instance) break;
+                    loaded=live==instance+"\tplay";
+                }
+                try {HandleCommand();Pump();}
+                catch(Exception e) {
+                    File.WriteAllText("room_error.txt",DateTime.UtcNow.ToString("s")+" "+e.GetType().Name,Utf8);
+                    Lost();
+                }
+                Publish();
+                Thread.Sleep(socket==null?100:25);
+            }
+        } finally {Disconnect();}
+    }
+
+    public static void Run(string root)
+    {
+        Directory.SetCurrentDirectory(root);
+        // Exclusive per-install lock also covers a double-click on the fallback launcher.
+        FileStream guard;
+        for(int i=0;;i++) {
+            try {
+                guard=new FileStream("room.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+                break;
+            } catch(IOException) {
+                if(i>=20) throw;
+                Thread.Sleep(100);
+            }
+        }
+        using(guard) new RoomClient().Loop();
+    }
+}
