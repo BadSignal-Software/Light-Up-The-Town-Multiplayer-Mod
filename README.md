@@ -149,6 +149,8 @@ Got feedback, bug reports, or questions?
 - 🐛 **Bug reports & ideas:** [Open an issue](../../issues) on this repository.
 - 📢 **Updates:** Keep an eye on this repository for new releases.
 
+MIT LICENSE
+
 ---
 
 Developed by **ShadowCanvas** & **Ctr1_sOftw4re**.
