@@ -1,0 +1,120 @@
+-- Run from the repository root with Lua 5.3+ in a clean test process.
+-- The only simulated I/O is in memory, including helper startup.
+local scripts = arg and arg[1] or "MultiplayerMod/scripts/"
+local rooms = assert(loadfile(scripts.."rooms.lua"))()
+local ui = assert(loadfile(scripts.."room_ui.lua"))()
+assert(loadfile(scripts.."main.lua"))
+local files, now, launches, loaded, direct = {}, 1000, 0, false, false
+os.time=function() return now end
+os.execute=function(cmd)
+    assert(cmd:find("Rooms.cmd",1,true))
+    launches=launches+1
+    return true
+end
+os.rename=function(a,b) files[b]=files[a];files[a]=nil;return true end
+os.remove=function(a) files[a]=nil end
+io.open=function(p,mode)
+    local k=assert(p:match("^C:/Test Mod/(.+)$"))
+    if mode=="rb" and not files[p] then return nil end
+    return {
+        read=function() return files[p]:match("^[^\n]*") end,
+        write=function(_,...)
+            files[p]=(mode=="ab" and files[p] or "")..table.concat({...})
+            return true
+        end,
+        close=function() end
+    }
+end
+local dir="C:/Test Mod/"
+local r=rooms(dir,error,function() return loaded end,function() return direct end)
+assert(not r.command("join","1"))
+assert(not r.setName("Bad\tname"))
+assert(r.setName("Bean 2"))
+direct=true
+assert(not r.command("host"))
+direct=false
+assert(launches==0)
+assert(r.command("join","000043"))
+local id=assert(files[dir.."room.live"]:match("^(.-)\tmenu\n$"))
+assert(files[dir.."room.command"]==id.."\tjoin\tBean 2\t000043\n")
+files[dir.."room.command"]=nil
+files[dir.."room.status"]="previous\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken"
+r.poll()
+assert(r.phase=="connecting")
+loaded=true
+now=now+1
+files[dir.."room.status"]=id.."\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken"
+r.poll()
+assert(files[dir.."room.live"]==id.."\tplay\n")
+assert(r.phase=="playing" and r.peer=="H" and r.ticket=="token" and r.remotePing=="6")
+assert(r.command("EXIT") and launches==1)
+assert(files[dir.."room.command"]==id.."\tEXIT\ttoken\n")
+now=now+30
+r.poll()
+assert(r.phase=="idle" and files[dir.."luttnet_in.txt"]=="BYE\n")
+
+-- Simulate widget disposal, menu changes and clicks on both canvas and overlay roots.
+local widgets, keys, loop, hover, clock, mode={}, {}, nil, nil, 20, "W_MainMenu_C"
+local n=0
+local function widget()
+    n=n+1
+    local id="widget"..n
+    local w={Font={},Background={OutlineSettings={}},id=id}
+    widgets[id]=w
+    function w:IsValid() return widgets[id]==self end
+    function w:GetFullName() return "Widget "..id end
+    function w:GetFName() return {ToString=function() return id end} end
+    function w:IsA(cls) return cls=="/Script/UMG.CanvasPanel" and mode=="W_MainMenu_C" or cls=="/Script/UMG.Overlay" and mode=="Widget_Pause_C" end
+    function w:GetVisibility() return 0 end
+    function w:IsActivated() return true end
+    function w:IsHovered()
+        return hover~=nil and self.child and self.child.caption==hover
+    end
+    function w:RemoveFromParent() widgets[id]=nil end
+    function w:SetContent(c) self.child=c end
+    function w:SetText(s) self.caption=s end
+    function w:AddChild(c) return widget() end
+    return setmetatable(w,{__index=function(_,k) if k:match("^Set") then return function() end end end})
+end
+local host=widget()
+host.WidgetTree=widget()
+host.WidgetTree.RootWidget=widget()
+FindAllOf=function(k) if k==mode then return {host} end end
+StaticFindObject=function(s) return widgets[s] or (s:find("^/Script/") and s or nil) end
+StaticConstructObject=widget
+FText=function(s) return s end
+Key={}
+os.clock=function() return clock end
+LoopAsync=function(_,f) loop=f end
+ExecuteInGameThread=function(f) f() end
+RegisterKeyBind=function(k,f) keys[k]=f end
+ui(r,function(fmt,msg) error(fmt:format(msg)) end)
+local function step(s)
+    clock=clock+1
+    if s then hover=s;keys[1]();hover=nil end
+    loop()
+end
+step()
+step("Multiplayer")
+step("Host game")
+step("Create room")
+assert(launches==2 and r.phase=="connecting")
+local new=files[dir.."room.live"]:match("^(.-)\t")
+files[dir.."room.command"]=nil
+files[dir.."room.status"]=new.."\task\thost\t123456\tBean 2\tOtter\t7\t-\t2\trequest\tabcd"
+step()
+step("Accept")
+assert(files[dir.."room.command"]==new.."\tACCEPT\tabcd\n")
+mode=nil
+step()
+host=widget()
+host.WidgetTree=widget()
+host.WidgetTree.RootWidget=widget()
+mode="Widget_Pause_C"
+files[dir.."room.command"]=nil
+step()
+keys[0x74]()
+step()
+step("Copy code")
+assert(files[dir.."room.command"]==new.."\tCOPY\tabcd\n", tostring(files[dir.."room.command"]).." "..r.phase.." "..r.notice)
+keys[27]()
