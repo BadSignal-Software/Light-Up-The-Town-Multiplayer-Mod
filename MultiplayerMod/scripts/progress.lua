@@ -5,7 +5,7 @@ return function(api)
     local fields = { Coins="guid", SpentCoins="guid", OwnedDecorations="asset",
         OwnedClothing="asset" }
     local received, sent, nextPoll, nextHide, warned
-    local refresh, resendAt
+    local refresh, resendAt, seenCoins, retryHide
     local serial=0
     function P.testCoin()
         serial=serial+1
@@ -16,7 +16,7 @@ return function(api)
         nextPoll=0
     end
     function P.reset()
-        refresh,resendAt = {},0
+        refresh,resendAt,seenCoins,retryHide = {},0,{},false
         received, sent, nextPoll, nextHide, warned = {}, {}, 0, 0, {}
     end
     P.reset()
@@ -110,18 +110,13 @@ return function(api)
         data.keys = result.keys
         api.log("progress %s count %d -> %d", field, count, #values)
     end
+    -- BP_Coin declares CoinGUID. Avoid enumerating unrelated structs or
+    -- keeping references to actors that can disappear during travel.
     local function hide(coins)
-        for _, a in ipairs(FindAllOf("BP_Coin_C") or {}) do
+        for _,a in ipairs(FindAllOf("BP_Coin_C") or {}) do
             if api.valid(a) then
-                local matched = false
-                a:GetClass():ForEachProperty(function(pr)
-                    local name = pr:GetFName():ToString()
-                    if pr:GetClass():GetFName():ToString()=="StructProperty" then
-                        local ok, id = pcall(function() return api.guid(a[name]) end)
-                        if ok and coins[id] then matched = true end
-                    end
-                end)
-                if matched then
+                local id=a.CoinGUID and api.guid(a.CoinGUID)
+                if id and coins[id] and not a.bHidden then
                     a:SetActorEnableCollision(false)
                     a:SetActorHiddenInGame(true)
                 end
@@ -222,8 +217,18 @@ return function(api)
             end)
             if not ok then warn(field,err) end
         end
+        -- Changes trigger a scan now and one more after streaming settles.
+        -- Spending a previously collected coin does not create another pickup.
+        for id in pairs(coins) do
+            if not seenCoins[id] then
+                nextHide,retryHide=now,true
+                break
+            end
+        end
+        seenCoins=coins
         if now >= nextHide and next(coins) then
-            nextHide = now + 1
+            nextHide=now+(retryHide and 2 or 15)
+            retryHide=false
             local ok, err = pcall(hide,coins)
             if not ok then warn("pickup",err) end
         end
