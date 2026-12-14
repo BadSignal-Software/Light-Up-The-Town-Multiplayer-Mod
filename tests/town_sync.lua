@@ -87,14 +87,13 @@ function ui:GetRenderOpacity() return self.opacity end
 function ui:SetRenderOpacity(v) self.opacity=v end
 function hud:IsInViewport() return false end
 function hud:GetParent() return {} end
-local direct={}
-function FindAllOf(k)
-    if k=="UI_PlayerHUD_C" then return {hud} end
-    if k=="UI_CheerMeter_v2_C" then return direct end
-end
+local direct,lookups=nil,0
+function FindAllOf() error("no global HUD scan") end
 local current=guest
 function FindFirstOf(k)
     if k=="GameInstance_LUTT_C" then return {CurrentUserSave=current} end
+    lookups=lookups+1
+    if k=="UI_CheerMeter_v2_C" then return direct end
     return hud
 end
 local function sync(wire)
@@ -113,7 +112,12 @@ current=host
 for _,v in ipairs(toHost) do y.receive(split(v),true,"A","B") end
 y.tick(3,"A","B",true,true)
 assert(#host.UnlockedLocations==1 and #host.CompletedFlags==1)
-for now=4,9 do
+y.tick(4,"A","A",true,true)
+assert(lookups==0)
+x.tick(3,"A","A",true,false)
+assert(lookups==0)
+y.receive(split(toHost[#toHost]),true,"A","A")
+for now=5,9 do
     y.tick(now,"A","A",true,true)
     -- Lua tables assigned to UE arrays are exposed as TArrays on subsequent reads.
     host.UnlockedLocations=list(table.unpack(host.UnlockedLocations))
@@ -133,9 +137,9 @@ x.reset()
 ui.visible=false
 hud.UI_CheerMeter_v2=nil
 x.receive({"meter","A","0","show"},false,"A","A")
-x.tick(10,"A","A",false,false)
+x.tick(10,"A","A",true,false)
 hud.UI_CheerMeter_v2=ui
-x.tick(11,"A","A",false,false)
+x.tick(11,"A","A",true,false)
 assert(ui.visible and ui.CurrentCheerFraction==0)
 ui.visible=false
 x.tick(12,"A","A",true,false)
@@ -149,7 +153,7 @@ x.tick(14,"B","B",true,false)
 assert(ui.visible and ui.CurrentCheerFraction==1)
 assert(ui.opacity==1)
 hud.UI_CheerMeter_v2=nil
-direct={ui}
+direct=ui
 function ui:GetParent() return {} end
 x.travel()
 ui.visible=false
@@ -157,4 +161,11 @@ x.receive({"meter","B","0.42","show"},false,"B","B")
 x.tick(15,"B","B",true,false)
 assert(ui.visible and ui.CurrentCheerFraction==0.42)
 assert(toHost[#toHost]=="meterstatus\tB\tvisible")
+local before=lookups
+x.tick(16,"B","B",true,false)
+assert(lookups==before)
+x.travel()
+x.receive({"meter","B","0.9","show"},false,"B","B")
+x.tick(17,"B","B",false,false)
+assert(lookups==before)
 print("Town and campaign sync OK")
