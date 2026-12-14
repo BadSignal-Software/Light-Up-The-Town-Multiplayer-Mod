@@ -127,14 +127,13 @@ Until then, pick one of the following methods to play with people outside your l
 - [x] Super easy installation
 - [x] Basic light & decoration sync
 - [x] Shared coin balance sync (collecting & spending coins)
-
+- [x] **Custom Outfits Sync:** Sync the new custom outfits update across players so the host and peers can see each other's customized characters.
+- [x] **Host Save & Primary World State:** Make the host's save and decorations the primary world state when a friend joins—preventing local decorations from overlapping and ensuring joining players load directly into the host's map setup.
+- [x] **Cross-Map Catch-Up Sync:** Sync decorations placed on newly unlocked maps while another player is AFK or on a different map, so everything loads in properly once they travel to that area.
+- [x] **Shop & Purchased Items Sync:** Sync items bought by one player (such as different colored lights and clothing store items) to all other players in the session.
+- [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### 🚧 Primary Feature Checklist (In Progress)
-- [ ] **Custom Outfits Sync:** Sync the new custom outfits update across players so the host and peers can see each other's customized characters.
-- [ ] **Host Save & Primary World State:** Make the host's save and decorations the primary world state when a friend joins—preventing local decorations from overlapping and ensuring joining players load directly into the host's map setup.
-- [ ] **Cross-Map Catch-Up Sync:** Sync decorations placed on newly unlocked maps while another player is AFK or on a different map, so everything loads in properly once they travel to that area.
-- [ ] **Shop & Purchased Items Sync:** Sync items bought by one player (such as different colored lights and clothing store items) to all other players in the session.
 - [ ] **Cutscene & Dialogue Sync:** Sync in-game cutscenes (e.g., walking into the antique store) and NPC interactions/voicelines (e.g., talking to Chuck on the tutorial house) for everyone.
-- [ ] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 - [ ] **Improved Light Physics & Hand Sway:** Better physics for string lights, including dynamic movement/sway when holding lights in your hand.
 - [ ] **Extra Decoration Sync:** Full support for smaller details like tinsel and baubles.
 
