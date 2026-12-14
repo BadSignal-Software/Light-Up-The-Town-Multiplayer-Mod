@@ -7,6 +7,9 @@
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
+![Countdown](https://i.countdownmail.com/97roa2.gif)
+
+
 > ⚠️ **BUILD NOTE:** Even though this is our most stable and playable version yet, **you may still experience occasional crashes** from time to time. Right now, our main focus is rolling out all of our planned multiplayer features—once those are in place, we will do a dedicated stability and crash-fix pass near the end of development!
 
 ---
