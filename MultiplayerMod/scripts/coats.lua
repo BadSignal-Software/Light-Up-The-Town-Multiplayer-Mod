@@ -21,6 +21,21 @@ return function(api)
             for i=1,#list do if visit(list[i]) then break end end
         end
     end
+    -- UE4SS map callbacks wrap both the key and the value. Plain tables
+    -- (including byte keys starting at zero) already contain the objects.
+    local function unpackParam(v)
+        local ok,result=pcall(function() return v:get() end)
+        if ok then return result end
+        return v
+    end
+    local function entries(map,visit)
+        if not map then return end
+        if type(map.ForEach)=="function" then
+            map:ForEach(function(k,v) return visit(unpackParam(k),unpackParam(v)) end)
+        elseif type(map)=="table" then
+            for k,v in pairs(map) do if visit(k,v) then break end end
+        end
+    end
     local function body(actor)
         local cls=StaticFindObject("/Script/Engine.SkeletalMeshComponent")
         local component,form
@@ -38,6 +53,27 @@ return function(api)
                 if id==path(k,2) then component,form=c,k; return true end
             end
         end
+        -- The actor's Mesh is Bean's fur/body, not the clothing. The
+        -- per-character manager holds the component spawned for each slot.
+        local manager
+        pcall(function() manager=actor.CustomClothingManager end)
+        if not api.valid(manager) then
+            pcall(function()
+                local klass=StaticFindObject("/Game/Blueprints/Clothing/CustomClothingManager.CustomClothingManager_C")
+                if api.valid(klass) then manager=actor:GetComponentByClass(klass) end
+            end)
+        end
+        if api.valid(manager) then
+            pcall(function()
+                entries(manager.SectionToMeshMap,function(_,mesh) return inspect(mesh) end)
+            end)
+            if not component then pcall(function() inspect(manager.Mesh_Body) end) end
+            if not component then pcall(function() inspect(manager.ClothingMesh_Body) end) end
+        end
+        if not component then
+            pcall(function() each(actor:GetComponentsByTag(cls,FName("ClothingMesh_Body")),inspect) end)
+        end
+        if component then return component,form end
         -- An unavailable method can return an empty placeholder without raising.
         pcall(function() each(actor:K2_GetComponentsByClass(cls),inspect) end)
         if not component then pcall(function() each(actor:GetComponentsByClass(cls),inspect) end) end
@@ -56,38 +92,74 @@ return function(api)
                 end
             end
         end
+        -- A material created by the wardrobe may not expose its parent.
+        local ok,i=pcall(function() return c:GetMaterialIndex(FName("Coat")) end)
+        if ok and type(i)=="number" and i>=0 and i<c:GetNumMaterials() then return i,c:GetMaterial(i) end
     end
     local function rgb(c)
         return string.format("%.5f,%.5f,%.5f",c.R,c.G,c.B)
     end
     local colors={"CustomColor1_5_87122BFA4224797534E40DAD772824E5",
         "CustomColor2_7_3AC69886451E7083673AC499A1522894","CustomColor3_9_8E64F3EE4947C5324EEFFA873C424850"}
-    -- The wardrobe selection exists even if the pawn's mesh isn't exposed.
+    local choiceKeys={"Color1_7_2CA0666F490B1E8092E29194D9C91D4C",
+        "Color2_8_F88F4BC7459DD31F68F9D7A6346474DB","Color3_9_D5BC757044E0DDA65F5748BFEFB88955"}
+    local palette
+    local function readPalette(save)
+        if palette then return palette end
+        local asset=save.ColorPalette
+        if not api.valid(asset) then
+            asset=api.asset("/Game/Blueprints/Clothing/ColorPalette_Default.ColorPalette_Default")
+        end
+        if not api.valid(asset) then return end
+        -- The game stores zero-based indices. Copy plain RGB strings, never
+        -- keep references into a reflected array across frames or travel.
+        local array=asset.Colors
+        local result={}
+        if type(array)=="table" and type(array.ForEach)~="function" then
+            local first=array[0] and 0 or 1
+            for i=first,#array do result[i-first]=rgb(array[i]) end
+        else
+            local i=0
+            each(array,function(value)
+                result[i]=rgb(value)
+                i=i+1
+            end)
+        end
+        if result[0] then palette=result end
+        return palette
+    end
     local function savedCoat()
         local gi=FindFirstOf("GameInstance_LUTT_C")
         if not api.valid(gi) or not api.valid(gi.CurrentUserSave) then return end
-        local map=gi.CurrentUserSave.ClothingSectionToSlotMap
-        local line
-        local function visit(entry)
+        local save=gi.CurrentUserSave
+        local selected,defaults
+        entries(save.ClothingSectionToSlotMap,function(_,entry)
             local id=api.path(entry.ClothingAsset_12_322E862E44D4F70FA0C86F916DA83B76)
             for form in pairs(forms) do
                 if id==path(form,4) then
-                    local parts={}
-                    for i,key in ipairs(colors) do parts[i]="Color"..i.."="..rgb(entry[key]) end
-                    line="COAT\t"..form.."\t"..table.concat(parts,"\t")
+                    selected,defaults=form,{}
+                    for i,key in ipairs(colors) do defaults[i]=rgb(entry[key]) end
                     return true
                 end
             end
+        end)
+        if not selected then return end
+        -- Customisations are keyed by the equipped clothing asset, not
+        -- by the body-section enum. The slot RGBs may still be defaults.
+        local indices
+        entries(save.ClothingCustomizations,function(item,choice)
+            if api.path(item)~=path(selected,4) then return end
+            indices={}
+            for i,key in ipairs(choiceKeys) do indices[i]=tonumber(choice[key]) end
+            return true
+        end)
+        local lookup=indices and readPalette(save)
+        local parts={}
+        for i=1,3 do
+            local color=lookup and lookup[indices[i]] or defaults[i]
+            parts[i]="Color"..i.."="..color
         end
-        if type(map.ForEach)=="function" then
-            map:ForEach(function(_,v)
-                local ok,entry=pcall(function() return v:get() end)
-                return visit(ok and entry or v)
-            end)
-        else
-            for _,entry in pairs(map) do if visit(entry) then break end end
-        end
-        return line
+        return "COAT\t"..selected.."\t"..table.concat(parts,"\t")
     end
     local function capture(pawn)
         local ok,saved=pcall(savedCoat)
@@ -113,6 +185,7 @@ return function(api)
     local aliases={}
     local hidden,menuPoll=nil,0
     function C.reset()
+        palette=nil
         hidden,menuPoll=nil,0
         wanted,last,deadline,nextPoll,material,component,applied,warnings=nil,nil,0,0,nil,nil,nil,{}
     end
@@ -134,7 +207,7 @@ return function(api)
             proxy:GetAddress()==pawn:GetAddress() then return end
         local c,form,seen=body(proxy)
         if not c then return "remote starter body not found: "..seen end
-        if c:GetOwner():GetAddress()~=proxy:GetAddress() then return end
+        if c:GetOwner():GetAddress()~=proxy:GetAddress() then return "body belongs to another actor" end
         local index,current=slot(c)
         if not index and c:GetNumMaterials()==1 then index,current=0,c:GetMaterial(0) end
         if not index or not api.valid(current) then return "coat material not found" end
@@ -172,7 +245,15 @@ return function(api)
                 material:SetVectorParameterValue(FName("CustomColor"..i),value)
             end
         end
-        if applied~=wanted.key then api.log("coat applied %s",wanted.form); applied=wanted.key end
+        if applied~=wanted.key then
+            local expected=wanted.params.Color1
+            if expected then
+                local ok,actual=pcall(function() return rgb(material:K2_GetVectorParameterValue(FName("CustomColor1"))) end)
+                if ok and actual~=rgb(expected) then return "colour readback mismatch: "..actual end
+            end
+            api.log("coat applied %s %s",wanted.form,expected and rgb(expected) or "named colours")
+            applied=wanted.key
+        end
     end
     local function warn(message)
         if message and not warnings[message] then warnings[message]=true; api.log("coat: %s",message) end
