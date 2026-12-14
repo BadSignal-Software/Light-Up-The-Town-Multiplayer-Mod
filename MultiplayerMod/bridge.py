@@ -12,6 +12,10 @@ Start the game and load into a level FIRST, then start the bridge.
 No authentication or encryption: only use over a VPN (Tailscale/ZeroTier) or with someone you trust.
 """
 import os
+from pathlib import Path
+import shutil
+import tempfile
+import uuid
 import socket
 import sys
 import threading
@@ -130,14 +134,31 @@ def pump_in(sock, stop):
         cut = buf.rfind(b"\n")
         if cut >= 0:
             chunk, buf = buf[: cut + 1], buf[cut + 1:]
-            write_in([l.decode(errors="replace").rstrip("\r") for l in chunk.split(b"\n") if l])
+            write_in([l.decode(errors="replace").rstrip("\r") for l in chunk.split(b"\n")
+                      if l and b"\r" not in l and l.split(b"\t", 1)[0] not in (b"HELLO", b"BYE")])
     stop.set()
 
 
-def run_session(sock):
+def backup_saves():
+    saved = Path(os.environ["LOCALAPPDATA"]) / "LightUpTheTown" / "Saved"
+    files = sorted((saved / "SaveGames").glob("*.sav"))
+    if not files:
+        raise RuntimeError("No active saves found. Load your save before connecting.")
+    folder = Path(tempfile.mkdtemp(prefix="LUTTNet-backup-", dir=saved))
+    for source in files:
+        before = source.stat()
+        shutil.copy2(source, folder / source.name)
+        after = source.stat()
+        if not before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise RuntimeError("Save changed during backup. Wait for autosave and reconnect.")
+    print("Pre-session backup:", folder)
+
+
+def run_session(sock, role):
+    backup_saves()
     fresh_files()
     stop = threading.Event()
-    write_in(["HELLO"])
+    write_in(["HELLO\t" + role + "\t" + uuid.uuid4().hex])
     threading.Thread(target=pump_out, args=(sock, stop), daemon=True).start()
     print("connected. Ctrl+C to stop.")
     try:
@@ -167,12 +188,12 @@ def main():
         print("listening on port %d ..." % port)
         conn, addr = srv.accept()
         print("peer:", addr)
-        run_session(conn)
+        run_session(conn, "host")
     elif mode == "join":
         host = sys.argv[2]
         port = int(sys.argv[3]) if len(sys.argv) > 3 else 7777
         s = socket.create_connection((host, port), timeout=10)
-        run_session(s)
+        run_session(s, "join")
     else:
         print(__doc__)
 

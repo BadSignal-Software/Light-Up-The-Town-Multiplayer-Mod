@@ -1,4 +1,4 @@
--- LUTTNet v0.11.8 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.12.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
 
@@ -65,6 +65,7 @@ local RAW = {
     valid = "Validated_16_80D10EDF415EA41371A2D09FF70FC626",
 }
 
+local town, campaign
 local connected = false
 local connectedAt = 0
 local on_tick   -- defined near the bottom; driven by the game thread, see install_hooks
@@ -936,6 +937,7 @@ local function forgetDecoration(g)
 end
 
 local function apply_destroy(g)
+    if gone[g] then return true end
     if not g or g == ZERO_GUID or gone[g] or not g:match("^%-?%d+:%-?%d+:%-?%d+:%-?%d+$") then return end
     local mgr = getMgr()
     if not mgr then return end
@@ -945,6 +947,7 @@ local function apply_destroy(g)
     if ok then forgetDecoration(g) end
     suppress[g] = os.clock() + 2.0
     if ok then log("<- D %s", g) else log("apply destroy failed: %s", tostring(e)) end
+    return ok
 end
 
 -- Remote updates are queued: cables are held briefly so rapid edits collapse into one change,
@@ -1186,13 +1189,14 @@ local function flush_dirty()
                     local thrown = (not old or (not old.received and curve_upgrade(old, f)))
                         and f[18]:find("/Cables/StringLights/", 1, true)
                         and f[21] == nil and anchored(f[20], f)
-                    send(lastLine[g] .. (thrown and "\tthrow" or ""))
+                    local line = lastLine[g] .. (thrown and "\tthrow" or "")
+                    if town and town.ready() then town.edit(g,line:sub(3)) else send(line) end
                     vlog("-> U %s %s", g, short(f[2] == PROP and f[18] or f[2]))
                 end
             end
         elseif not present[g] and g ~= held and lastCore[g] then
             forgetDecoration(g)
-            send("D\t" .. g)
+            if town and town.ready() then town.edit(g,nil) else send("D\t" .. g) end
             vlog("-> D %s", g)
         end
     end
@@ -1218,17 +1222,19 @@ local function install_hooks()
 end
 
 ---------------------------------------------------------------- snapshot on connect
-local function snapshot(initial)
+local function snapshot(initial,key)
     if initial then joinExisting = {} end
     verify_placements(true)  -- restore any active swing before reading the manager
     local mgr = getMgr()
     if not mgr then return false end
+    if key and mgr.DecorationsFullyLoaded == false then return false end
+    local failed = false
     local heldStr = held_guid()
 
     local entries = {}
     local ok, err = pcall(function()
         mgr.MasterDecorationList:ForEach(function(k, v)
-            pcall(function()
+            local read = pcall(function()
                 local g = guidStr(k:get())
                 if initial then joinExisting[g] = true end
                 if g == heldStr then
@@ -1244,9 +1250,11 @@ local function snapshot(initial)
                     and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then return end
                 entries[#entries + 1] = { g = g, fields = fields }
             end)
+            if not read then failed = true end
         end)
     end)
     if not ok then log("snapshot error: %s", tostring(err)); return false end
+    if key and failed then return false end
     local duplicates = prop_duplicates(entries)
     for i=#entries,1,-1 do
         if duplicates[entries[i].g] then table.remove(entries,i) end
@@ -1280,6 +1288,7 @@ local function snapshot(initial)
         if x.depth ~= y.depth then return x.depth < y.depth end
         return x.g < y.g
     end)
+    if key then return town.enter(key,entries) end
     for _, e in ipairs(entries) do send(e.line) end
     log("snapshot: sent %d decorations", #entries)
     return true
@@ -2053,8 +2062,21 @@ local coats = require("coats")({
     valid=isvalid, safe=safeProxy, asset=findObj, path=objPath, send=send, log=log,
     refreshHands=refreshWardrobeHands
 })
+town = require("town")({
+    send=send,log=log,split=split_tab,remove=apply_destroy,
+    place=function(f) queue_upsert(f,false) end,
+    same=function(a,b)
+        local x,y=split_tab(a),split_tab(b)
+        return similar(table.concat(x,"\t",1,19),table.concat(y,"\t",1,19))
+            and not curve_upgrade(x,y) and (x[2]~=PROP or x[21]==y[21])
+    end
+})
+campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
 function travel.reset()
+    town.leave()
+    campaign.travel()
+    travel.retry = 0
     coats.reset()
     joinExisting = {}
     progress.reset()
@@ -2071,7 +2093,7 @@ end
 function travel.tick()
     local w = UEHelpers.GetWorld()
     local pawn = getPawn()
-    local key = pawn and isvalid(w) and w:GetFullName() or "-"
+    local key = pawn and isvalid(w) and (travel.role and campaign.location() or w:GetFullName()) or "-"
     if key ~= travel.map then
         -- Old world objects can already be tearing down.
         if travel.map ~= "-" and key ~= "-" then
@@ -2087,9 +2109,10 @@ function travel.tick()
         puppet, target, connectedAt = nil, nil, isvalid(puppet) and math.huge or os.clock()
         destroy_held_visual()
     end
-    if connected and key ~= "-" and key == travel.peer and not travel.ready
-        and os.clock() - connectedAt >= CFG.puppet_delay then
-        travel.ready = snapshot(true)
+    if connected and key ~= "-" and not travel.ready and (town.ready() or (not travel.role and key == travel.peer))
+        and os.clock() - connectedAt >= CFG.puppet_delay and os.clock() >= (travel.retry or 0) then
+        travel.retry = os.clock()+1
+        travel.ready = snapshot(true,travel.role and key or nil)
     end
 end
 
@@ -2099,11 +2122,27 @@ local function handle(line)
     local kind = table.remove(f, 1)
     if kind == "WORLD" then
         if f[1] ~= travel.peer then
-            travel.reset()
+            if travel.role then
+                remove_puppet()
+                target = nil
+                reset_throws()
+                campaign.travel()
+                progress.reset()
+                coats.reset()
+                heldWanted,heldKey,lastHeldKey,lastIdent = nil,"-","",nil
+            else travel.reset() end
             travel.peer = f[1] or "-"
             log("peer world %s", travel.peer)
         end
         return
+    end
+    if connected and travel.role then
+        if kind=="CAMP2" then
+            if town.ready() and not pauseProgress then campaign.receive(f,town.host(),travel.map,travel.peer) end
+            return
+        end
+        if kind=="U" or kind=="D" or kind=="INIT" then return end
+        if (CFG.enable_decorations or kind=="TOWN2") and town.receive(line) then return end
     end
     if kind ~= "HELLO" and kind ~= "BYE" and (travel.map == "-" or travel.map ~= travel.peer) then return end
     if kind == "COAT" then coats.receive(f); return end
@@ -2119,10 +2158,17 @@ local function handle(line)
     elseif kind == "HELLO" then
         reset_throws()
         connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected")
+        travel.role = (f[1]=="host" or f[1]=="join") and f[1] or nil
+        town.start(travel.role)
+        campaign.reset()
         travel.peer = "-"
+        if travel.role then travel.map = "-" end
         travel.reset()
         send("WORLD\t" .. travel.map)
     elseif kind == "BYE" then
+        town.start(nil)
+        campaign.reset()
+        travel.role=nil
         reset_throws()
         propWatch = { due=0, untilTime=0, staged={} }
         verify_placements(true)
@@ -2138,7 +2184,12 @@ local function read_inbox()
     local fh = io.open(CFG.in_file, "rb")
     if not fh then return end
     local size = fh:seek("end")
-    if size < inOffset then inOffset = 0 end      -- bridge truncated the file
+    -- A new bridge may already have written more than the old file size.
+    fh:seek("set",0)
+    local header=fh:read("*l")
+    if header and header:match("^HELLO\t%w+\t%x+$") and header~=travel.header then
+        travel.header,inOffset,queue=header,0,{}
+    elseif size < inOffset then inOffset = 0 end
     if size == inOffset then fh:close(); return end
     fh:seek("set", inOffset)
     local data = fh:read("*a")
@@ -2150,7 +2201,7 @@ local function read_inbox()
         line = line:gsub("\r$", "")
         if line:sub(1, 2) == "P\t" then
             local x, y, z, yaw, rest = line:match("^P\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)(.*)$")
-            if x then
+            if x and connected and travel.map~="-" and travel.map==travel.peer then
                 target = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw), t = os.clock() }
                 local vx, vy, vz = (rest or ""):match("^\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)")
                 if vx then target.vx, target.vy, target.vz = tonumber(vx), tonumber(vy), tonumber(vz) end
@@ -2168,7 +2219,7 @@ end
 ---------------------------------------------------------------- main loop
 do  -- start reading from the end of any stale inbox
     local fh = io.open(CFG.in_file, "rb")
-    if fh then inOffset = fh:seek("end"); fh:close() end
+    if fh then travel.header=fh:read("*l"); inOffset = fh:seek("end"); fh:close() end
 end
 
 local wantClone, wantVariant = false, false
@@ -2296,7 +2347,7 @@ on_tick = function()
     if wantHeldDump then wantHeldDump = false; pcall(dump_held) end
     if wantResync then
         wantResync = false
-        if connected then log("F6: resending all decorations"); pcall(snapshot) else log("F6: not connected") end
+        if travel.role then town.resend() elseif connected then log("F6: resending all decorations"); pcall(snapshot) else log("F6: not connected") end
     end
     local ok, err = pcall(function()
         travel.tick()
@@ -2307,13 +2358,28 @@ on_tick = function()
             local ok2, err2 = pcall(handle, line)
             if not ok2 then log("handle error: %s | %s", tostring(err2), line:sub(1, 80)) end
         end
-        if not connected or not travel.ready then return end
-        if not pauseProgress then progress.tick(now) end
-        if tick % 3 == 0 then send_position(); flush_dirty() end
-        observe_throw()
+        if not connected then return end
+        local together=travel.map==travel.peer
+        if town.ready() and not pauseProgress then
+            local settled=travel.ready and not town.busy() and not next(pending) and not next(checks)
+            local success,reason=pcall(campaign.tick,now,travel.map,travel.peer,settled,town.host())
+            if not success and reason~=travel.warning then
+                travel.warning=reason
+                log("campaign sync: %s",tostring(reason))
+            end
+        end
+        if not travel.ready then return end
+        if together and not pauseProgress then progress.tick(now) end
+        if tick % 3 == 0 then
+            if together then send_position() end
+            flush_dirty()
+        end
+        if together then observe_throw() end
+        if town.ready() and CFG.enable_decorations then town.step(held_guid()) end
         process_pending(1)
         verify_placements()
         apply_adjustments()
+        if not together then return end
         update_puppet()
         if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet,heldVisual) end
     end)
@@ -2323,4 +2389,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.11.8 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.12.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
