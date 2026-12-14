@@ -2,9 +2,9 @@
 return function(api)
     local C={}
     local due,known,wanted,cheer,shown,joined
-    local lastState,remoteState
+    local lastState,remoteState,lastValue,nextMeter
     local function clearMeter()
-        lastState,remoteState=nil,nil
+        lastState,remoteState,lastValue,nextMeter=nil,nil,nil,0
         cheer,shown,joined=nil,false,false
     end
     function C.reset()
@@ -33,6 +33,7 @@ return function(api)
             local state=name(f[3])
             if state and state~=remoteState then
                 remoteState=state
+                if state=='waiting' then nextMeter=0 end
                 if api.log then api.log("guest meter %s: %s",key,state) end
             end
         elseif f[1]=="meter" and not host and key==id and peer==id then
@@ -69,32 +70,26 @@ return function(api)
         clearMeter()
         due=0
     end
-    -- A user widget nested in a panel can be on screen without being
-    -- registered as a top-level viewport widget. Prefer the live HUD child.
-    local function visible(w)
-        local ok,v=pcall(function() return w:GetVisibility() end)
-        if ok and type(v)=="number" then return v~=1 and v~=2 end
-        return w:IsVisible()
-    end
+    -- Never walk parent widgets or keep Unreal objects across game ticks.
     local function locate()
-        local fallback
-        for _,hud in ipairs(FindAllOf("UI_PlayerHUD_C") or {}) do
-            if api.valid(hud) then
-                local ok,child=pcall(function() return hud.UI_CheerMeter_v2 end)
-                if ok and api.valid(child) and visible(hud) then
-                    if hud:IsInViewport() or api.valid(hud:GetParent()) then return child end
-                    fallback=child
-                end
-            end
+        local hud=FindFirstOf("UI_PlayerHUD_C")
+        if api.valid(hud) then
+            local child=hud.UI_CheerMeter_v2
+            if api.valid(child) then return child end
         end
-        for _,ui in ipairs(FindAllOf("UI_CheerMeter_v2_C") or {}) do
-            if api.valid(ui) and (api.valid(ui:GetParent()) or ui:IsInViewport()) then return ui end
-        end
-        return fallback
+        return FindFirstOf("UI_CheerMeter_v2_C")
+    end
+    local function visible(ui)
+        return ui:IsVisible()
     end
     local function syncMeter(key,host)
+        if host and not remoteState then return "awaiting-guest" end
+        if not host then
+            if not cheer or not shown then return "waiting" end
+            if joined and lastValue==cheer then return "visible" end
+        end
         local ui=locate()
-        if not ui then return "missing" end
+        if not api.valid(ui) then return "missing" end
         local n=tonumber(ui.CurrentCheerFraction)
         if not n or n<0 or n>1 then return "invalid-fraction" end
         if host then
@@ -103,7 +98,6 @@ return function(api)
             api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n).."\t"..flag)
             return flag
         end
-        if not cheer or not shown then return "waiting" end
         if not joined or (n<1 and cheer>0 and cheer<1) then
             if math.abs(n-cheer)>0.001 then ui.CurrentCheerFraction=cheer end
         end
@@ -112,7 +106,8 @@ return function(api)
             if ui:GetRenderOpacity()==0 then ui:SetRenderOpacity(1) end
             joined=visible(ui) and ui:GetRenderOpacity()>0
         end
-        if not visible(ui) or ui:GetRenderOpacity()==0 then return "hidden" end
+        if not joined then return "hidden" end
+        lastValue=cheer
         return "visible"
     end
     function C.tick(now,key,peer,settled,host)
@@ -120,12 +115,14 @@ return function(api)
         due=now+1
         local save=current()
         if not save then return end
-        if peer==key and (settled or not joined) then
+        -- No meter calls during the initial decoration rebuild or travel.
+        if peer==key and settled and now>=nextMeter then
+            nextMeter=now+(host and joined and 3 or 1)
             local ok,result=pcall(syncMeter,key,host)
             local state=ok and result or "error"
-            if state~=lastState then
+            if state~=lastState or (not host and state=="waiting") then
+                if api.log and lastState~=state then api.log("local meter %s: %s",key,tostring(result)) end
                 lastState=state
-                if api.log then api.log("local meter %s: %s",key,tostring(result)) end
                 if not host then api.send("CAMP2\tmeterstatus\t"..key.."\t"..state) end
             end
         end
