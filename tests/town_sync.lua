@@ -82,6 +82,16 @@ local ui={CurrentCheerFraction=0.75,visible=true,
     IsVisible=function(self) return self.visible end,
     SetVisibility=function(self,v) assert(v==3); self.visible=true end}
 local hud={UI_CheerMeter_v2=ui,IsInViewport=function() return true end,IsVisible=function() return true end}
+ui.opacity=0
+function ui:GetRenderOpacity() return self.opacity end
+function ui:SetRenderOpacity(v) self.opacity=v end
+function hud:IsInViewport() return false end
+function hud:GetParent() return {} end
+local direct={}
+function FindAllOf(k)
+    if k=="UI_PlayerHUD_C" then return {hud} end
+    if k=="UI_CheerMeter_v2_C" then return direct end
+end
 local current=guest
 function FindFirstOf(k)
     if k=="GameInstance_LUTT_C" then return {CurrentUserSave=current} end
@@ -137,4 +147,14 @@ assert(not ui.visible)
 x.receive({"meter","B","1","show"},false,"B","B")
 x.tick(14,"B","B",true,false)
 assert(ui.visible and ui.CurrentCheerFraction==1)
+assert(ui.opacity==1)
+hud.UI_CheerMeter_v2=nil
+direct={ui}
+function ui:GetParent() return {} end
+x.travel()
+ui.visible=false
+x.receive({"meter","B","0.42","show"},false,"B","B")
+x.tick(15,"B","B",true,false)
+assert(ui.visible and ui.CurrentCheerFraction==0.42)
+assert(toHost[#toHost]=="meterstatus\tB\tvisible")
 print("Town and campaign sync OK")
