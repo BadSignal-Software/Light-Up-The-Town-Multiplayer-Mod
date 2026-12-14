@@ -2,7 +2,9 @@
 return function(api)
     local C={}
     local due,known,wanted,cheer,shown,joined
+    local lastState,remoteState
     local function clearMeter()
+        lastState,remoteState=nil,nil
         cheer,shown,joined=nil,false,false
     end
     function C.reset()
@@ -27,6 +29,12 @@ return function(api)
         if not id then return end
         if f[1]=="unlock" or f[1]=="complete" then
             wanted[f[1].."\t"..id]=wanted[f[1].."\t"..id] or { }
+        elseif f[1]=="meterstatus" and host and id==key and peer==key then
+            local state=name(f[3])
+            if state and state~=remoteState then
+                remoteState=state
+                if api.log then api.log("guest meter %s: %s",key,state) end
+            end
         elseif f[1]=="meter" and not host and key==id and peer==id then
             local n=tonumber(f[3])
             if n and n>=0 and n<=1 then cheer,shown=n,f[4]=="show" end
@@ -61,34 +69,51 @@ return function(api)
         clearMeter()
         due=0
     end
-    local function syncMeter(key,host)
-        local hud=FindFirstOf("UI_PlayerHUD_C")
-        local ui
-        if api.valid(hud) then
-            if not hud:IsInViewport() or not hud:IsVisible() then return end
-            ui=hud.UI_CheerMeter_v2
-        end
-        if not api.valid(ui) then return end
-        local n=tonumber(ui.CurrentCheerFraction)
-        if not n then return end
-        if host then
-            if n>=0 and n<=1 then
-                local flag=ui:IsVisible() and "show" or "wait"
-                joined=flag=="show"
-                api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n).."\t"..flag)
+    -- A user widget nested in a panel can be on screen without being
+    -- registered as a top-level viewport widget. Prefer the live HUD child.
+    local function visible(w)
+        local ok,v=pcall(function() return w:GetVisibility() end)
+        if ok and type(v)=="number" then return v~=1 and v~=2 end
+        return w:IsVisible()
+    end
+    local function locate()
+        local fallback
+        for _,hud in ipairs(FindAllOf("UI_PlayerHUD_C") or {}) do
+            if api.valid(hud) then
+                local ok,child=pcall(function() return hud.UI_CheerMeter_v2 end)
+                if ok and api.valid(child) and visible(hud) then
+                    if hud:IsInViewport() or api.valid(hud:GetParent()) then return child end
+                    fallback=child
+                end
             end
-            return
         end
-        if not cheer or not shown then return end
-        -- The first snapshot includes empty and full meters. Later updates
-        -- leave the native completion transition alone.
+        for _,ui in ipairs(FindAllOf("UI_CheerMeter_v2_C") or {}) do
+            if api.valid(ui) and (api.valid(ui:GetParent()) or ui:IsInViewport()) then return ui end
+        end
+        return fallback
+    end
+    local function syncMeter(key,host)
+        local ui=locate()
+        if not ui then return "missing" end
+        local n=tonumber(ui.CurrentCheerFraction)
+        if not n or n<0 or n>1 then return "invalid-fraction" end
+        if host then
+            local flag=visible(ui) and "show" or "wait"
+            joined=flag=="show"
+            api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n).."\t"..flag)
+            return flag
+        end
+        if not cheer or not shown then return "waiting" end
         if not joined or (n<1 and cheer>0 and cheer<1) then
             if math.abs(n-cheer)>0.001 then ui.CurrentCheerFraction=cheer end
         end
-        if not joined and shown then
-            if not ui:IsVisible() then ui:SetVisibility(3) end -- HitTestInvisible
-            joined=ui:IsVisible()
+        if not joined then
+            if not visible(ui) then ui:SetVisibility(3) end
+            if ui:GetRenderOpacity()==0 then ui:SetRenderOpacity(1) end
+            joined=visible(ui) and ui:GetRenderOpacity()>0
         end
+        if not visible(ui) or ui:GetRenderOpacity()==0 then return "hidden" end
+        return "visible"
     end
     function C.tick(now,key,peer,settled,host)
         if now<due or key=="-" then return end
@@ -96,8 +121,13 @@ return function(api)
         local save=current()
         if not save then return end
         if peer==key and (settled or not joined) then
-            local ok,err=pcall(syncMeter,key,host)
-            if not ok and api.log then api.log("meter sync: %s",tostring(err)) end
+            local ok,result=pcall(syncMeter,key,host)
+            local state=ok and result or "error"
+            if state~=lastState then
+                lastState=state
+                if api.log then api.log("local meter %s: %s",key,tostring(result)) end
+                if not host then api.send("CAMP2\tmeterstatus\t"..key.."\t"..state) end
+            end
         end
         local have=scan(save)
         -- Seed from the host only. The guest contributes newly earned IDs.
