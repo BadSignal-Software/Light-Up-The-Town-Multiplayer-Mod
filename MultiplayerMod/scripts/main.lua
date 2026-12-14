@@ -1,6 +1,6 @@
--- LUTTNet v0.12.1 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.13.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
--- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (bridge.py moves them over TCP).
+-- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
 local UEHelpers = require("UEHelpers")
 
@@ -2520,7 +2520,21 @@ on_tick = function()
     if not ok and tostring(err) ~= lastErr then lastErr = tostring(err); log("tick error: %s", lastErr) end
 end
 
+-- Lobby polling is independent of DecorationManager.ReceiveTick. This lets
+-- the title and pause menus work even when simulation is stopped.
+do
+    local ok,reason=pcall(function()
+        local rooms=require("rooms")(BASE,log,function()
+            if travel.map=="-" or campaign.location()=="-" then return false end
+            local mgr=getMgr()
+            return mgr~=nil and mgr.DecorationsFullyLoaded~=false
+        end,function() return connected end)
+        require("room_ui")(rooms,log)
+    end)
+    if not ok then log("Multiplayer menu unavailable: %s",tostring(reason)) end
+end
+
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.12.1 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.13.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
