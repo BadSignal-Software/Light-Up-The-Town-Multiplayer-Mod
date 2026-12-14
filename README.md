@@ -49,7 +49,7 @@ Use the same version of the mod on both PCs. The room feature requires a running
 ### Room beta
 
 - [x] In-game host and join menus with six-digit codes, approval, notifications and session controls
-- [ ] Verify both menus and relay connectivity on two live game clients
+- [x] Verify both menus and relay connectivity on two live game clients
 
 ### ✅ Completed
 - [x] Super easy installation
