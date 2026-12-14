@@ -1,4 +1,4 @@
-tobyspc.duckdns.org {
+luttnet.duckdns.org {
     tls {
         issuer acme {
             disable_http_challenge

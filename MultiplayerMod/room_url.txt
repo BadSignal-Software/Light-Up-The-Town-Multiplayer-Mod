@@ -1,1 +1,1 @@
-wss://tobyspc.duckdns.org/rooms
+wss://luttnet.duckdns.org/rooms
