@@ -17,7 +17,7 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 ## Play together
 
-Use the same version of the mod on both PCs. The room feature requires a running [Pi relay](RelayServer/README.md). It defaults to `wss://tobyspc.duckdns.org/rooms`. Players don't need a terminal, Python, a VPN or router changes.
+Use the same version of the mod on both PCs. The room feature requires a running [Pi relay](RelayServer/README.md). It defaults to `wss://luttnet.duckdns.org/rooms`. Players don't need a terminal, Python, a VPN or router changes.
 
 1. Install the game mod through the usual injector with UE4SS and the Mod Manager enabled. For a manual update, close the game and copy the **contents** of `MultiplayerMod` into `LightUpTheTown/Binaries/Win64/ue4ss/Mods/LUTTNet`. Check that `Rooms.cmd`, `RoomClient.cs`, `room_url.txt` and the whole `scripts` directory are present. Windows PowerShell 5.1 starts the .NET helper in the background when you host or join.
 2. Choose **Multiplayer** in the lower right of the main menu or pause screen. **F5** toggles the panel on either menu. Set your name in **Multiplayer settings**.
