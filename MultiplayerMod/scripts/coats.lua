@@ -184,9 +184,11 @@ return function(api)
     local wanted,last,deadline,nextPoll,material,component,applied,warnings
     local aliases={}
     local hidden,menuPoll=nil,0
+    local handOutfit
     function C.reset()
         palette=nil
         hidden,menuPoll=nil,0
+        handOutfit=nil
         wanted,last,deadline,nextPoll,material,component,applied,warnings=nil,nil,0,0,nil,nil,nil,{}
     end
     C.reset()
@@ -236,6 +238,11 @@ return function(api)
             component=c:GetAddress()
             applied=nil
         end
+        -- A repeat COAT packet must not keep respawning the held mesh.
+        if handOutfit~=wanted.key then
+            handOutfit=wanted.key
+            if api.refreshHands then api.refreshHands(false) end
+        end
         for name,value in pairs(wanted.params) do
             material:SetVectorParameterValue(FName(name),value)
             local i=name:match("^Color([123])$")
@@ -276,6 +283,7 @@ return function(api)
         if open or hidden==id then
             proxy:SetActorHiddenInGame(open)
             hidden=open and id or nil
+            if not open and api.refreshHands then api.refreshHands(true) end
             if api.valid(held) then held:SetActorHiddenInGame(open) end
         end
     end
