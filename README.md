@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v0.13.0-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v0.14.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -20,12 +20,12 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 Use the same version of the mod on both PCs. The room feature requires a running [Pi relay](RelayServer/README.md). It defaults to `wss://luttnet.duckdns.org:8443/rooms`. Players don't need a terminal, Python, a VPN or router changes.
 
 1. Install the game mod through the usual injector with UE4SS and the Mod Manager enabled. For a manual update, close the game and copy the **contents** of `MultiplayerMod` into `LightUpTheTown/Binaries/Win64/ue4ss/Mods/LUTTNet`. Check that `Rooms.cmd`, `RoomClient.cs`, `room_url.txt` and the whole `scripts` directory are present. Windows PowerShell 5.1 starts the .NET helper in the background when you host or join.
-2. Choose **Multiplayer** in the lower right of the main menu or pause screen. **F5** toggles the panel on either menu. Set your name in **Multiplayer settings**.
-3. The host selects **Host game**, then **Create room**. Use **Copy code** and share all six digits privately. Your friend selects **Join game**, enters the code and chooses **Join game** again. The host has 45 seconds to accept. If the panel is closed, reopen it from pause to respond.
-4. Close the panel and load or resume the saves you want to play. Once both players are ready, the mod starts syncing. The pause panel shows each player's ping to the relay. Closing the panel keeps the room open. A host can kick a guest or end the session. A guest can leave.
-5. After a network drop the helper tries up to three reconnects. A reconnected host gets a new room code. Share the current code again and approve the guest. Rooms waiting to start expire after ten minutes by default.
-
-**Save changes persist.** Only connect with a trusted friend. The host's decorations replace the guest's previous layout on shared maps. Purchases, coins, progress and new edits can change both saves. Use a separate slot and wait for autosave to finish before connecting. Both helpers copy the active top-level `.sav` files to `%LOCALAPPDATA%\LightUpTheTown\Saved\LUTTNet-backup-*` before signalling readiness. A failed backup stops that connection. To restore, close the game, preserve a copy of the current files, and restore the matching backup into `Saved\SaveGames` for the active slot. Keep the other Save Manager slots intact.
+2. Install [Save Manager 1.1](https://github.com/BadSignal-Software/Light-Up-The-Town-Save-Manager/pull/2) on both PCs and update the [relay](RelayServer/README.md). Close the game and back up the entire `%LOCALAPPDATA%\LightUpTheTown\Saved\SaveGames` directory before the first beta test.
+3. On the main menu choose **Multiplayer → Host game → Lobby settings → Choose save → Start**. Choose private to share a six-digit code, or public to list your Steam display name and room code. Public rooms still require approval. The Windows helper reads the active Steam account’s cached display name. Display names may be stale, duplicated or spoofed. Only accept trusted players.
+4. Choose **Join game** and enter all six digits or select a host under **Browse public rooms**. Approval opens the local save for that world. Three recent worlds appear separately from the solo picker. Older world directories remain under `SaveGames\LUTTSlots\world-…`. Each PC saves locally. Shared gameplay uses the existing host decoration and progression sync. Whole save files and unsynced story events are never transferred.
+5. Pause → Multiplayer controls your own nametags and displays ping and the code. Hosts can change visibility, kick, ban a network address for the room, or disband. People on the same network can share a ban. Making a room private removes the listing. Anyone who already knows the code can still request access.
+6. Leaving an active two-player game hands the room to the guest. Disband closes it instead. A promoted host continues with their local synced progress. During loading, a host departure closes the room. Use **Save Game** before leaving during testing. Save and leave attempts the native pause save action, then copies the active files into the world slot. If that action is unavailable, save manually before disconnecting. A crash can lose unsaved changes.
+7. **F5** toggles the panel while a menu is visible. To go back to single player, return to the main menu and choose a solo slot through Save Manager. Before downgrading either mod, load a solo slot and save it.
 
 ### Connection help
 
