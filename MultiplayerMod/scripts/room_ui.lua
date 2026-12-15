@@ -2,6 +2,7 @@
 return function(R,log)
     local N=require("native_rooms")()
     local menu,button,panel,toast,toastHost,toastMsg,screen
+    local source
     local clicks,labels={},{}
     local revision,scanAt,clicked=-1,0,0
     local ink="302642"
@@ -362,6 +363,8 @@ return function(R,log)
         R.poll()
         local c=find("Widget_Pause_C") or find("W_MainMenu_C")
         R.onTitle=c and not c.pause
+        source=nil
+        if R.onTitle and valid(c.host.button_new) then source=path(c.host.button_new) end
         if (c and c.id or nil)~=menu then
             clear()
             remove(button)
@@ -404,7 +407,7 @@ return function(R,log)
         if not screen then
             if not click then return end
             local w=resolve(button)
-            if w and w:IsHovered() then change("home") end
+            if w and (not source or visible(w)) and w:IsHovered() then change("home") end
             return
         end
         for _,e in ipairs(clicks) do
@@ -435,6 +438,7 @@ return function(R,log)
                     scanAt=os.clock()+0.4
                     render()
                 end
+                if source then pcall(function() N.mirror(resolve(source),resolve(button)) end) end
                 focus(false)
                 safe(nametag)
             end)
