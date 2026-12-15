@@ -86,11 +86,11 @@ return function()
                 nextSlot:SetAlignment(sl:GetAlignment())
                 nextSlot:SetSize(dim)
                 nextSlot:SetAutoSize(dim.X<=0 or dim.Y<=0 or sl.bAutoSize==true)
-                nextSlot:SetPosition({X=pos.X-26,Y=pos.Y+h*0.52})
+                nextSlot:SetPosition({X=pos.X-26,Y=pos.Y-h*0.04})
                 for _,w in ipairs({ref,c.host.button_continue}) do
                     if w and w:IsValid() and w:GetParent():GetFullName()==parent:GetFullName() then
                         local xy=w.Slot:GetPosition()
-                        w.Slot:SetPosition({X=xy.X,Y=xy.Y-h*0.60})
+                        w.Slot:SetPosition({X=xy.X,Y=xy.Y-h*1.16})
                     end
                 end
             end)
