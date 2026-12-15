@@ -4,9 +4,11 @@ return function(base, log, gameplayReady, direct)
     local R={phase="idle",role="-",peer="-",code="-",ping="-",remotePing="-",ticket="-",
         name="Player",notice="",untilTime=0, revision=0}
     local messages={
-        idle="Ready to play", connecting="Connecting to the relay...", created="Room created",
+        steam="Open Steam and sign in to play", listed="Room list updated",
+        promoted="You are now the host", visibility="Room visibility updated",
+        banned="Room ban applied", idle="Ready to play", connecting="Connecting to the relay...", created="Room created",
         requested="Waiting for host approval", request="Someone wants to join",
-        paired="Room joined. Load your save to play.", ready="Waiting for the other player to load",
+        paired="Room joined. Opening your world...", ready="Waiting for the other player to load",
         playing="Both players are ready", left="Your friend left the room",
         kicked="Guest removed", declined="Join request declined", ended="The host ended the session",
         expired="Room expired after 10 minutes", timeout="Join request timed out",
@@ -35,23 +37,82 @@ return function(base, log, gameplayReady, direct)
         R.notice=msg
         R.untilTime=os.time()+5
     end
-    function R.setName(value)
-        value=(value or ""):match("^%s*(.-)%s*$")
-        if #value<1 or #value>18 or value:find("[^a-zA-Z0-9 _%-]") then
-            R.notify("Use 1-18 letters, digits, spaces, - or _")
-            return false
+    local root=(os.getenv("LOCALAPPDATA") or "").."/LightUpTheTown/Saved/SaveGames/LUTTSlots/"
+    R.visibility="private"
+    R.tags=read("room.tags")~="off"
+    R.list={}
+    function R.toggle()
+        R.tags=not R.tags
+        write("room.tags",R.tags and "on" or "off")
+        R.revision=R.revision+1
+    end
+    function R.catalog()
+        local file=io.open(root.."room.catalog","rb")
+        if not file then return end
+        local time=tonumber(file:read("*l"))
+        local entries={}
+        for i=1,3 do
+            local world,used,min=(file:read("*l") or ""):match("^([a-f0-9%-]+)\t(%d+)\t(%d+)")
+            if world then entries[i]={key=world,used=tonumber(used),minutes=min,index=i} end
         end
-        if not write("room.name",value) then R.notify("Cannot save your name");return false end
-        R.name=value
+        file:close()
+        if not time or math.abs(os.time()-time)>5 or #entries~=3 then return end
+        table.sort(entries,function(a,b)
+            if a.used==b.used then return a.index<b.index end
+            return a.used>b.used
+        end)
+        return entries
+    end
+    local pending,active,joined,sequence
+    local function request(action,world,exit)
+        sequence=(sequence or 0)+1
+        local nonce=os.time()..tostring(math.floor(os.clock()*1000))..sequence
+        local f=io.open(root.."room.pending","wb")
+        if not f then return false end
+        f:write(os.time()," ",nonce," ",action," ",world," ",R.role=="host" and R.slot or 0)
+        f:close()
+        os.remove(root.."room.request")
+        if not os.rename(root.."room.pending",root.."room.request") then return false end
+        pending={nonce=nonce,world=world,action=action,exit=exit,time=os.time()}
         return true
     end
-    local saved=read("room.name")
-    if #saved>0 and #saved<=18 and not saved:find("[^a-zA-Z0-9 _%-]") then R.name=saved end
+    function R.leave(cmd)
+        if pending then R.notify("Waiting for Save Manager");return end
+        if active then
+            if not request("flush",active,cmd) then R.notify("Save unavailable. Use Save Game.") end
+        else R.command(cmd) end
+    end
+    local function saves(now,world)
+        if pending then
+            local f=io.open(root.."room.reply","rb")
+            local line=f and f:read("*l") or ""
+            if f then f:close() end
+            local p=pending
+            if line==p.nonce.." ok" then
+                pending=nil
+                if p.exit then
+                    if R.phase~="idle" and R.command(p.exit) then joined=nil end
+                elseif world==p.world then active=world end
+            elseif line==p.nonce.." failed" or now-p.time>10 then
+                pending=nil
+                if not p.exit then R.command("EXIT") end
+                R.notify("Save unavailable. Check Save Manager.")
+            end
+        end
+        if R.phase=="idle" then
+            if active and joined and not pending then request("flush",active,"EXIT") end
+            active,joined=nil,nil
+        elseif world~="-" and not active and not pending and R.phase~="retry" and R.phase~="connecting" then
+            if not request("open",world) then R.command("EXIT");R.notify("Update Save Manager") end
+        end
+    end
     local id,liveAt,seenAt,lastSerial,lastStatus,startedAt
     local function heartbeat(now)
         if now==liveAt then return end
         local ok,loaded=pcall(gameplayReady)
-        if write("room.live",id.."\t"..(ok and loaded and "play" or "menu")) then liveAt=now end
+        if ok and loaded and active then joined=true end
+        if joined and R.onTitle and not loaded and not pending then R.leave("EXIT") end
+        if write("room.live",id.."\t"..(ok and loaded and active and ("play\t"..active) or "menu")) then liveAt=now end
     end
     local function launch()
         local dir=base:gsub("/","\\"):gsub("\\$","")
@@ -78,11 +139,15 @@ return function(base, log, gameplayReady, direct)
         if cmd=="join" and not (code or ""):match("^%d%d%d%d%d%d$") then
             R.notify("Enter all six digits");return false
         end
+        if cmd=="host" or cmd=="join" then
+            if pending or not R.catalog() then R.notify("Update Save Manager or wait a moment");return false end
+            R.slot=R.slot or 0
+        end
         R.start()
         local line=id.."\t"..cmd
         if cmd=="host" or cmd=="join" then
             if R.phase~="idle" then return false end
-            line=line.."\t"..R.name.."\t"..(code or "-")
+            line=line.."\t"..R.visibility.."\t"..(code or "-")
         else
             line=line.."\t"..R.ticket
         end
@@ -104,8 +169,10 @@ return function(base, log, gameplayReady, direct)
         if status~="" and status~=lastStatus then
             local f={}
             for part in (status.."\t"):gmatch("(.-)\t") do f[#f+1]=part end
-            if #f==11 and f[1]==id then
+            if #f==13 and f[1]==id then
                 lastStatus=status
+                if R.name~=f[5] or R.role~=f[3] or R.visibility~=f[12] then R.revision=R.revision+1 end
+                R.name,R.visibility,R.world=f[5],f[12],f[13]
                 if R.phase~=f[2] or R.peer~=f[6] or R.code~=f[4] or R.ticket~=f[11] then
                     R.revision=R.revision+1
                 end
@@ -113,7 +180,20 @@ return function(base, log, gameplayReady, direct)
                 if f[9]~=lastSerial then
                     lastSerial=f[9]
                     local event=f[10]
+                    if event=="listed" then
+                        R.list={}
+                        local file=io.open(base.."room.list","rb")
+                        if file and file:read("*l")==id then
+                            for row in file:lines() do
+                                local code,name=row:match("^(%d%d%d%d%d%d)\t(.+)$")
+                                if code then table.insert(R.list,{code=code,name=name}) end
+                            end
+                        end
+                        if file then file:close() end
+                        R.revision=R.revision+1
+                    end
                     local msg=messages[event]
+                    if event=="banned" and R.role~="host" then msg="Banned from this room" end
                     if event=="kicked" and R.role~="host" then msg="Removed by the host" end
                     if event=="request" then msg=R.peer.." wants to join. Open Multiplayer." end
                     if event=="playing" then msg=R.peer.." joined the game" end
@@ -121,6 +201,7 @@ return function(base, log, gameplayReady, direct)
                 end
             end
         end
+        saves(now,R.world or "-")
         -- The helper refreshes its status even when contents are unchanged.
         local beat=read("room.beat")
         if beat:sub(1,#id+1)==id.."\t" and beat~=R.beat then R.beat=beat;seenAt=now end
@@ -132,6 +213,7 @@ return function(base, log, gameplayReady, direct)
             end
             R.phase,R.role,R.code,R.peer,R.ticket="idle","-","-","-","-"
             R.revision=R.revision+1
+            active,joined,R.world=nil,nil,"-"
             id=nil
         end
     end

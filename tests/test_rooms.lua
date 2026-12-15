@@ -1,6 +1,7 @@
 -- Run from the repository root with Lua 5.3+ in a clean test process.
 -- The only simulated I/O is in memory, including helper startup.
 local scripts = arg and arg[1] or "MultiplayerMod/scripts/"
+package.preload.native_rooms=assert(loadfile(scripts.."native_rooms.lua"))
 local rooms = assert(loadfile(scripts.."rooms.lua"))()
 local ui = assert(loadfile(scripts.."room_ui.lua"))()
 assert(loadfile(scripts.."main.lua"))
@@ -14,7 +15,10 @@ end
 os.rename=function(a,b) files[b]=files[a];files[a]=nil;return true end
 os.remove=function(a) files[a]=nil end
 io.open=function(p,mode)
-    local k=assert(p:match("^C:/Test Mod/(.+)$"))
+    if p:match("room.catalog$") then
+        local lines={tostring(now),"-\t0\t0","-\t0\t0","-\t0\t0"}
+        return {read=function() return table.remove(lines,1) end,close=function() end}
+    end
     if mode=="rb" and not files[p] then return nil end
     return {
         read=function() return files[p]:match("^[^\n]*") end,
@@ -28,24 +32,29 @@ end
 local dir="C:/Test Mod/"
 local r=rooms(dir,error,function() return loaded end,function() return direct end)
 assert(not r.command("join","1"))
-assert(not r.setName("Bad\tname"))
-assert(r.setName("Bean 2"))
+assert(not r.setName)
 direct=true
 assert(not r.command("host"))
 direct=false
 assert(launches==0)
 assert(r.command("join","000043"))
+local world=string.rep("a",32)
 local id=assert(files[dir.."room.live"]:match("^(.-)\tmenu\n$"))
-assert(files[dir.."room.command"]==id.."\tjoin\tBean 2\t000043\n")
+assert(files[dir.."room.command"]==id.."\tjoin\tprivate\t000043\n")
 files[dir.."room.command"]=nil
-files[dir.."room.status"]="previous\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken"
+files[dir.."room.status"]="previous\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world
 r.poll()
 assert(r.phase=="connecting")
 loaded=true
 now=now+1
-files[dir.."room.status"]=id.."\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken"
+files[dir.."room.status"]=id.."\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world
 r.poll()
-assert(files[dir.."room.live"]==id.."\tplay\n")
+local root=(os.getenv("LOCALAPPDATA") or "").."/LightUpTheTown/Saved/SaveGames/LUTTSlots/"
+assert(files[dir.."room.live"]==id.."\tmenu\n")
+files[root.."room.reply"]=assert(files[root.."room.request"]:match("^%d+ (%d+)")).." ok"
+r.poll()
+now=now+1;r.poll()
+assert(files[dir.."room.live"]==id.."\tplay\t"..world.."\n")
 assert(r.phase=="playing" and r.peer=="H" and r.ticket=="token" and r.remotePing=="6")
 assert(r.command("EXIT") and launches==1)
 assert(files[dir.."room.command"]==id.."\tEXIT\ttoken\n")
@@ -68,9 +77,10 @@ local function widget()
     function w:GetVisibility() return 0 end
     function w:IsActivated() return true end
     function w:IsHovered()
-        return hover~=nil and self.child and self.child.caption==hover
+        return hover~=nil and self.child and (self.child.caption==hover or (self.child.child and self.child.child.caption==hover))
     end
     function w:RemoveFromParent() widgets[id]=nil end
+    function w:GetContent() return self.child end
     function w:SetContent(c) self.child=c end
     function w:SetText(s) self.caption=s end
     function w:AddChild(c) return widget() end
@@ -95,13 +105,17 @@ local function step(s)
     loop()
 end
 step()
-step("Multiplayer")
+step("multiplayer")
 step("Host game")
-step("Create room")
+step("Show nametags   on")
+assert(not r.tags)
+step("Choose save")
+step("Slot 1     Start fresh")
+step("Start")
 assert(launches==2 and r.phase=="connecting")
 local new=files[dir.."room.live"]:match("^(.-)\t")
 files[dir.."room.command"]=nil
-files[dir.."room.status"]=new.."\task\thost\t123456\tBean 2\tOtter\t7\t-\t2\trequest\tabcd"
+files[dir.."room.status"]=new.."\task\thost\t123456\tBean 2\tOtter\t7\t-\t2\trequest\tabcd\tprivate\t"..world
 step()
 step("Accept")
 assert(files[dir.."room.command"]==new.."\tACCEPT\tabcd\n")
@@ -115,6 +129,6 @@ files[dir.."room.command"]=nil
 step()
 keys[0x74]()
 step()
-step("Copy code")
+step("Copy code     123  456")
 assert(files[dir.."room.command"]==new.."\tCOPY\tabcd\n", tostring(files[dir.."room.command"]).." "..r.phase.." "..r.notice)
 keys[27]()

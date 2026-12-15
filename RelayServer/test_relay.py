@@ -20,9 +20,13 @@ class Rooms(unittest.IsolatedAsyncioTestCase):
         self.server.close()
         await self.server.wait_closed()
 
-    async def open(self, name, code="-"):
+    async def client(self):
         client = await connect(self.url, proxy=None)
         self.clients.append(client)
+        return client
+
+    async def open(self, name, code="-"):
+        client = await self.client()
         role = "host" if code == "-" else "join"
         await client.send(f"OPEN\t1\t{role}\t{name}\t{code}")
         return client
@@ -91,6 +95,49 @@ class Rooms(unittest.IsolatedAsyncioTestCase):
         await self.expect(new, "WAIT")
         await host.close()
         self.assertEqual(await self.expect(new, "END"), ["ended"])
+        self.assertNotIn(code, self.relay.rooms)
+
+    async def test_directory_migration_ban_and_disband(self):
+        world = "a"*32
+        async def listing():
+            c = await self.client()
+            await c.send("LIST\t2")
+            return await asyncio.wait_for(c.recv(), 2)
+
+        async def pair_guest(host, code):
+            g = await self.client()
+            await g.send("OPEN\t2\tjoin\tGuest\t"+code+"\t-")
+            _, t = await self.expect(host, "ASK")
+            await self.expect(g, "WAIT")
+            await host.send("ACCEPT\t"+t)
+            for c in (host, g):
+                self.assertEqual(await self.expect(c, "WORLDID"), [world])
+                await self.expect(c, "PAIR")
+                await c.send("READY\t"+t)
+            for c in (host, g):
+                await self.expect(c, "START")
+            return g, t
+
+        h = await self.client()
+        await h.send("OPEN\t2\thost\tToby\t-\t"+world)
+        code, = await self.expect(h, "ROOM")
+        self.assertEqual(await listing(), "LIST\t")
+        await h.send("VIS\tpublic")
+        await self.expect(h, "VIS")
+        self.assertEqual(await listing(), "LIST\t"+code+"\tToby")
+        g, t = await pair_guest(h, code)
+        self.assertEqual(await listing(), "LIST\t")
+        await h.send("EXIT")
+        self.assertEqual(await self.expect(g, "PROMOTE"), [code, "public"])
+        other, t = await pair_guest(g, code)
+        await g.send("BAN\t"+t)
+        self.assertEqual(await self.expect(other, "END"), ["banned"])
+        await self.expect(g, "LEFT")
+        blocked = await self.client()
+        await blocked.send("OPEN\t2\tjoin\tOther\t"+code+"\t-")
+        self.assertEqual(await self.expect(blocked, "END"), ["banned"])
+        await g.send("DISBAND")
+        await asyncio.sleep(.05)
         self.assertNotIn(code, self.relay.rooms)
 
     def test_control_and_role_boundaries(self):

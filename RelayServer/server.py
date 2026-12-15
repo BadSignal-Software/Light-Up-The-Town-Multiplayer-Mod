@@ -40,6 +40,10 @@ class Player:
         self.room = None
         self.out = asyncio.Queue(maxsize=96)
         self.ready = False
+        self.v2 = False
+        self.disband = False
+        self.ip = ""
+        self.world = "-"
 
     def send(self, *parts):
         try:
@@ -65,10 +69,18 @@ class Room:
         self.state = "open"
         self.since = time.monotonic()
         self.ticket = ""
+        self.public = False
+        self.banned = set()
         host.room = self
         host.send("ROOM", code)
 
     def request(self, guest):
+        if guest.v2 != self.host.v2:
+            guest.send("END", "version")
+            return
+        if guest.ip in self.banned:
+            guest.send("END", "banned")
+            return
         if self.guest:
             guest.send("END", "full")
             return
@@ -100,6 +112,18 @@ class Room:
             if other and self.state in ("paired", "playing"):
                 other.send("PEERPING", ms)
             return True
+        if player is self.host and player.v2:
+            if cmd == "DISBAND":
+                player.disband = True
+                return False
+            if cmd == "VIS" and body in ("public", "private"):
+                self.public = body == "public"
+                player.send("VIS", body)
+                return True
+            if cmd == "BAN" and other and body == self.ticket:
+                self.banned.add(other.ip)
+                self.detach("banned")
+                return True
         if cmd == "EXIT":
             return False
         if not other:
@@ -115,6 +139,8 @@ class Room:
                 if cmd == "ACCEPT":
                     self.state, self.since = "paired", time.monotonic()
                     for p in (player, other):
+                        if p.v2:
+                            p.send("WORLDID", self.host.world)
                         p.send("PAIR", other.name if p is player else player.name, self.ticket)
                     return True
         if cmd == "READY" and body == self.ticket and self.state == "paired":
@@ -173,6 +199,13 @@ class Relay:
         if room is None:
             return
         if p is room.host:
+            if p.v2 and not p.disband and room.guest and room.state == "playing":
+                successor = room.guest
+                successor.role, successor.ready, successor.world = "host", False, p.world
+                room.host, room.guest, p.room = successor, None, None
+                room.state, room.since, room.ticket = "open", time.monotonic(), ""
+                successor.send("PROMOTE", room.code, "public" if room.public else "private")
+                return
             self.rooms.pop(room.code, None)
             room.detach("ended")
             p.room = None
@@ -209,12 +242,26 @@ class Relay:
         player = writer = None
         try:
             first = await asyncio.wait_for(ws.recv(), 8)
-            match = isinstance(first, str) and re.fullmatch(
+            if first == "LIST\t2":
+                rows = [r.code+"\t"+r.host.name for r in self.rooms.values()
+                        if r.public and r.state == "open" and ip not in r.banned]
+                await ws.send("LIST\t"+"\n".join(rows[:100]))
+                return
+            v2 = isinstance(first, str) and re.fullmatch(
+                r"OPEN\t2\t(host|join)\t([^\x00-\x1f\x7f]{1,32})\t(-|[0-9]{6})\t(-|[0-9a-f]{32})", first)
+            match = v2 or isinstance(first, str) and re.fullmatch(
                 r"OPEN\t1\t(host|join)\t([A-Za-z0-9 _-]{1,18})\t(-|[0-9]{6})", first)
             if not match or not match[2].strip():
                 await ws.send("END\tversion")
                 return
             player = Player(ws, match[1], match[2].strip())
+            player.ip = ip
+            if v2:
+                if (player.role == "host") != (v2[4] != "-") or player.name == "-":
+                    await ws.send("END", "version")
+                    player = None
+                    return
+                player.v2, player.world = True, v2[4]
             writer = asyncio.create_task(player.writer())
             self.open(player, match[3])
             window, count, size = time.monotonic(), 0, 0
