@@ -1,5 +1,6 @@
 -- Native UMG children. Store paths, not references to disposable pause widgets.
 return function(R,log)
+    local N=require("native_rooms")()
     local menu,button,panel,toast,toastHost,toastMsg,screen
     local clicks,labels={},{}
     local revision,scanAt,clicked=-1,0,0
@@ -38,7 +39,7 @@ return function(R,log)
         if not valid(root) then return end
         local canvas=root:IsA(StaticFindObject("/Script/UMG.CanvasPanel"))
         if canvas or root:IsA(StaticFindObject("/Script/UMG.Overlay")) then
-            return {tree=tree,root=root,canvas=canvas,id=path(w)}
+            return {host=w,tree=tree,root=root,canvas=canvas,id=path(w)}
         end
     end
     local function find(class)
@@ -53,7 +54,7 @@ return function(R,log)
                 end
                 return context(w)
             end)
-            if ok and ctx then return ctx end
+            if ok and ctx then ctx.pause=class=="Widget_Pause_C";return ctx end
             -- A closed pause widget can linger until the next collection.
             if class=="Widget_Pause_C" then break end
         end
@@ -96,6 +97,7 @@ return function(R,log)
     local function text(c,s,size,hex)
         local w=new(c,"TextBlock")
         local font=w.Font
+        pcall(N.style,w)
         font.Size=size
         w:SetText(FText(s))
         w:SetJustification(1)
@@ -133,11 +135,14 @@ return function(R,log)
         screen,revision=page,-1
     end
     local function action(c,title,hex,fn,width)
-        local bg=box(c,hex,12,9,21)
+        local frame=box(c,"FFFFFF",4,4,25)
+        local bg=box(c,hex,7,3,20)
+        frame:SetContent(bg)
+        bg:SetVerticalAlignment(2)
         bg:SetContent(text(c,title,20,ink))
         bg:SetVisibility(0)
         clicks[#clicks+1]={id=path(bg),run=fn,base=hex}
-        return size(c,bg,width,52)
+        return size(c,frame,width,52)
     end
     local function label(k,value)
         local w=resolve(labels[k])
@@ -157,13 +162,15 @@ return function(R,log)
         local shade=box(c,"160F29",0,0,nil,0.74)
         local center=new(c,"Overlay")
         shade:SetContent(center)
-        local card=box(c,cream,30,24,32)
+        local card=box(c,"DDEEF2",30,24,44)
+        local border=box(c,cream,8,8,50)
+        border:SetContent(card)
         local col=new(c,"VerticalBox")
         card:SetContent(col)
         local fit=new(c,"ScaleBox")
         fit:SetStretch(2)
         fit:SetStretchDirection(1)
-        fit:SetContent(size(c,card,560))
+        fit:SetContent(size(c,border,580))
         local slot=center:AddChild(fit)
         slot:SetHorizontalAlignment(2)
         slot:SetVerticalAlignment(2)
@@ -191,67 +198,124 @@ return function(R,log)
         local function back() change("home") end
         local function cmd(s) return function() R.command(s) end end
         line("LIGHT UP THE TOWN",14,nil,"775D88")
-        if R.phase=="idle" and screen=="settings" then
-            line("Multiplayer settings",30)
-            line("Your display name",19)
-            field("name",R.name,"Enter your name")
-            line("1-18 letters, numbers, spaces, - or _",16)
-            pair("Back","Save",back,function()
-                if R.setName(input("name")) then R.notify("Name saved");back() end
+        local function tags()
+            big("Show nametags   "..(R.tags and "on" or "off"),mint,R.toggle)
+        end
+        local function visibility()
+            local target=R.visibility=="public" and "private" or "public"
+            big("Room   "..R.visibility.."   /   make "..target,lilac,function()
+                if R.phase=="idle" then R.visibility=target;change("host") else R.command(target) end
+            end)
+        end
+        if R.phase=="idle" and c.pause then
+            line("Multiplayer",32)
+            tags()
+            line("Start or join a room from the main menu.",17)
+        elseif R.phase=="idle" and screen=="public" then
+            line("Open rooms",32)
+            line("Choose a host you trust. Joining needs approval.",15)
+            local first=R.first or 1
+            if first>#R.list then first=1 end
+            if #R.list==0 then line("No open rooms yet",18) end
+            for i=first,math.min(first+3,#R.list) do
+                local row=R.list[i]
+                big(row.name.."   1 / 2",mint,function()
+                    if R.command("join",row.code) then back() end
+                end)
+            end
+            if #R.list>4 then
+                pair("Previous","Next",function() R.first=math.max(1,first-4);change("public") end,
+                    function() R.first=first+4;change("public") end)
+            end
+            pair("Back","Refresh",back,cmd("list"))
+        elseif R.phase=="idle" and screen=="saves" then
+            line("Multiplayer saves",31)
+            line("Separate from your solo games",17)
+            local slots=R.catalog()
+            if not slots then line("Waiting for Save Manager. Try again.",16) end
+            for _,slot in ipairs(slots or {}) do
+                local title=slot.key=="-" and "Start fresh" or
+                    (os.date("%d %b  %H:%M",slot.used).."   "..slot.minutes.." min")
+                big("Slot "..slot.index.."     "..title,mint,function()
+                    R.slot=slot.index;R.choice=slot.key;change("start")
+                end)
+            end
+            big("Back",lilac,function() change("host") end)
+        elseif R.phase=="idle" and screen=="start" then
+            line("Start room",32)
+            line("Slot "..R.slot.."     "..R.visibility,20)
+            pair("Back","Start",function() change("saves") end,function()
+                if R.command("host",R.choice) then back() end
             end)
         elseif R.phase=="idle" and screen=="join" then
             line("Join a room",32)
-            line("Enter the six digits from your host",18)
-            field("code","","Room code")
-            line("Only join a host you trust.",18,nil,"975045")
-            line("Their decorations will replace yours on shared maps.",15)
-            line("A backup is made before syncing.",15)
+            field("code","","Six-digit room code")
+            line("Only join people you trust.",17)
+            line("Your matching multiplayer save opens automatically.",15)
             pair("Back","Join game",back,function()
                 if R.command("join",input("code"):gsub("%s","")) then back() end
             end)
         elseif R.phase=="idle" then
-            line("Multiplayer",35)
-            line("Playing as "..R.name,18)
             if screen=="host" then
-                line("Create a private room?",23)
-                line("Invite only people you trust. Both saves can change.",15,nil,"975045")
-                pair("Back","Create room",back,function() R.command("host");back() end,lilac,honey)
+                line("Lobby settings",32)
+                visibility()
+                tags()
+                line("Public rooms list your Steam name. Approve friends only.",14)
+                pair("Back","Choose save",back,function() change("saves") end)
             else
+                line("Multiplayer",34)
+                line(R.name=="-" and "Sign in to Steam" or "Playing as "..R.name,18)
                 big("Host game",mint,function() change("host") end)
                 big("Join game",honey,function() change("join") end)
-                big("Multiplayer settings",lilac,function() change("settings") end)
+                big("Browse public rooms",lilac,function() change("public");R.command("list") end)
+                tags()
             end
         else
             local host=R.role=="host"
-            local title={connecting="Connecting...",retry="Reconnecting...",room="Invite a friend",
-                wait="Waiting for approval",ask="Join request",loading="Load your save",
+            local titles={connecting="Connecting...",retry="Reconnecting...",room="Invite a friend",
+                wait="Waiting for approval",ask="Join request",loading="Opening save...",
                 ready="Waiting for your friend",playing="Playing together"}
-            line(title[R.phase] or "Multiplayer",29)
+            line(titles[R.phase] or "Multiplayer",28)
             if R.code~="-" then
-                line("Room code",16)
-                line(R.code:sub(1,3).."  "..R.code:sub(4),36)
-                big("Copy code",lilac,cmd("COPY"))
+                big("Copy code     "..R.code:sub(1,3).."  "..R.code:sub(4),honey,cmd("COPY"))
             end
-            line("",18,"self")
-            line("",18,"peer")
-            line("Times show each player's ping to the relay",14,nil,"775D88")
+            line("",16,"self")
+            line("",16,"peer")
             if R.phase=="ask" then
-                line("Only accept a friend you recognise.",16)
+                line("Names are unverified. Only accept trusted players.",15)
                 pair("Decline","Accept",cmd("DENY"),cmd("ACCEPT"),coral,mint)
-            elseif R.phase=="loading" or R.phase=="room" then
-                line("Close this panel and load or resume your save.",16)
-            elseif R.phase=="ready" then
-                line("Sync starts when both saves are ready.",16)
             end
-            if host and R.peer~="-" and R.phase~="ask" then
-                if screen=="kick" then
-                    pair("Back","Confirm kick",back,function() R.command("KICK");back() end,lilac,coral)
-                else big("Kick player",honey,function() change("kick") end) end
-            end
-            if screen=="leave" then
-                pair("Back","Disconnect",back,function() R.command("EXIT");back() end,lilac,coral)
+            if screen=="manual" then
+                line("Use Save Game in pause to save recent edits.",16)
+                pair("Back","Leave as is",back,function() R.leave(R.exitAction);back() end,lilac,coral)
+            elseif screen=="kick" or screen=="ban" then
+                local ban=screen=="ban"
+                line(ban and "Block this network for this room?" or "Remove this player?",17)
+                pair("Back","Confirm",back,function() R.command(ban and "BAN" or "KICK");back() end,lilac,coral)
+            elseif screen=="leave" or screen=="end" then
+                local close=screen=="end"
+                line(close and "End the room for everyone?" or
+                    (host and R.phase=="playing" and "Your friend will become host." or "Leave this room?"),18)
+                pair("Back","Save and leave",back,function()
+                    if c.pause then
+                        local ok,saved=pcall(N.save,c)
+                        if not ok or not saved then
+                            R.exitAction=close and "DISBAND" or "EXIT"
+                            change("manual")
+                            return
+                        end
+                    end
+                    R.leave(close and "DISBAND" or "EXIT");back()
+                end,lilac,coral)
             else
-                big(host and "End session" or "Leave room",coral,function() change("leave") end)
+                tags()
+                if host and R.phase~="connecting" and R.phase~="retry" then
+                    visibility()
+                    if R.peer~="-" and R.phase~="ask" then
+                        pair("Kick","Ban",function() change("kick") end,function() change("ban") end,honey,coral)
+                    end
+                    pair("Leave room","Disband",function() change("leave") end,function() change("end") end,lilac,coral)
+                else big("Leave room",coral,function() change("leave") end) end
             end
         end
         big("Close", "E8DFD3",clear)
@@ -267,9 +331,37 @@ return function(R,log)
         label("self",player(R.name.." (you)",R.role=="host",R.ping))
         label("peer",R.peer=="-" and "Waiting for a friend" or player(R.peer,R.role~="host",R.remotePing))
     end
+    local tag,tagHost,tagName
+    local function nametag()
+        local p=R.phase=="playing" and R.tags and not menu and R.position and R.position()
+        if not p then
+            if tag then remove(tag);tag=nil end
+            return
+        end
+        local w=resolve(tag)
+        if not w or tagName~=R.peer or not resolve(tagHost) then
+            if w then remove(tag) end
+            tag=nil
+            local hud=find("UI_PlayerHUD_C")
+            if not hud then return end
+            local root=new(hud,"CanvasPanel")
+            root:SetVisibility(4)
+            attach(hud,root,"panel")
+            local badge=box(hud,ink,12,4,16,0.78)
+            badge:SetContent(text(hud,R.peer,15,"FFFFFF"))
+            badge:SetVisibility(3)
+            local slot=root:AddChild(badge)
+            slot:SetAutoSize(true)
+            slot:SetAlignment({X=0.5,Y=1})
+            tag,tagHost,tagName=path(root),path(badge),R.peer
+        end
+        local badge=resolve(tagHost)
+        if badge then badge.Slot:SetPosition(p) end
+    end
     local function render()
         R.poll()
         local c=find("Widget_Pause_C") or find("W_MainMenu_C")
+        R.onTitle=c and not c.pause
         if (c and c.id or nil)~=menu then
             clear()
             remove(button)
@@ -277,12 +369,18 @@ return function(R,log)
         end
         if c then
             if not resolve(button) then
-                local w=box(c,"FFD481",27,13,28)
-                w:SetContent(text(c,"Multiplayer",23))
-                w:SetVisibility(0)
-                attach(c,w,"button")
+                local ok,w=pcall(N.mount,c)
+                if not ok or not w then
+                    local frame=box(c,"FFFFFF",5,5,32)
+                    frame:SetContent(box(c,"9BCAC1",25,12,28))
+                    frame:GetContent():SetContent(text(c,"multiplayer",23))
+                    frame:SetVisibility(0)
+                    attach(c,frame,"button")
+                    w=frame
+                end
                 button=path(w)
             end
+            if screen and not c.pause then R.start() end
             refresh(c)
         end
         local msg=os.time()<R.untilTime and R.notice or nil
@@ -291,8 +389,10 @@ return function(R,log)
             remove(toast)
             toast,toastHost,toastMsg=nil,nil,nil
             if dest then
-                local bg=box(dest,ink,22,10,22,0.96)
-                bg:SetContent(text(dest,msg,18,cream))
+                local bg=box(dest,cream,5,5,28)
+                local inner=box(dest,"B5DDD7",22,10,23)
+                inner:SetContent(text(dest,msg,18,ink))
+                bg:SetContent(inner)
                 bg:SetVisibility(3)
                 attach(dest,bg,"toast")
                 toast,toastHost,toastMsg=path(bg),dest.id,msg
@@ -313,7 +413,8 @@ return function(R,log)
                 local over=w:IsHovered()
                 if over and click then e.run();return end
                 if over~=e.over then
-                    w:SetBrushColor(color(over and "FFFFFF" or e.base))
+                    w:SetBrushColor(color(over and "FFF7CF" or e.base))
+                    pcall(function() w:SetRenderScale({X=over and 1.035 or 1,Y=over and 1.035 or 1}) end)
                     e.over=over
                 end
             end
@@ -335,6 +436,7 @@ return function(R,log)
                     render()
                 end
                 focus(false)
+                safe(nametag)
             end)
         end)
         if not ok then pending=false end
