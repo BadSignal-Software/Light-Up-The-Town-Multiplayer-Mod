@@ -17,7 +17,7 @@ return function(base, log, gameplayReady, direct)
         backup="Backup failed. Wait for autosave, then retry.", config="Check room_url.txt",
         offline="Relay unavailable. Please try again.", retry="Connection lost. Reconnecting...",
         closed="Disconnected", copied="Room code copied", clipboard="Copy failed. Use the code shown.",
-        version="Both players need the current mod."
+        version="Version mismatch. Check the relay and both mods."
     }
     local function read(file)
         local f=io.open(base..file,"rb")
