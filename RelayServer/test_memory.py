@@ -40,11 +40,9 @@ class HandlerCases(test_relay.Rooms):
         self.relay = Relay(max_rooms=2)
         self.clients = []
 
-    async def open(self, name, code="-"):
+    async def client(self):
         client = Local(self.relay)
         self.clients.append(client)
-        role = "host" if code == "-" else "join"
-        await client.send(f"OPEN\t1\t{role}\t{name}\t{code}")
         return client
 
     async def asyncTearDown(self):
