@@ -36,6 +36,50 @@ return function()
             if s=="savegame" or s=="save" then return b end
         end,nil,0)
     end
+    -- Cache numeric positions only. A menu may reappear after going idle.
+    local originals={}
+    local function original(w)
+        local id=w:GetFullName()
+        if not originals[id] then
+            local p=w.Slot:GetPosition()
+            originals[id]={X=p.X,Y=p.Y}
+        end
+        return originals[id]
+    end
+    local function liftTitle(parent,h)
+        local candidate,score=nil,0
+        for i=0,parent:GetChildrenCount()-1 do
+            local w=parent:GetChildAt(i)
+            local ok,rank=pcall(function()
+                local name=w:GetFName():ToString():lower()
+                if name:find("button") then return 0 end
+                if name:find("logo") or name:find("title") then return 3 end
+                if not isa(w,"Image") then return 0 end
+                local asset=w.Brush.ResourceObject
+                if asset and asset:IsValid() then
+                    local n=asset:GetFName():ToString():lower()
+                    if n:find("logo") or n:find("title") then return 2 end
+                end
+                local size=w.Slot:GetSize()
+                if size.X>2.8*h and size.X<5.5*h and size.Y>2.4*h and size.Y<4.8*h then return 1 end
+                return 0
+            end)
+            if ok and rank>score then candidate,score=w,rank
+            elseif ok and rank==score then candidate=nil end
+        end
+        if candidate then
+            local p=original(candidate)
+            candidate.Slot:SetPosition({X=p.X,Y=p.Y-h*0.35})
+        end
+    end
+    function N.mirror(ref,btn)
+        if not ref or not btn then return end
+        local alpha=ref:GetRenderOpacity()
+        local vis=ref:GetVisibility()
+        if alpha<=0.01 and vis~=1 then vis=2 end
+        if btn:GetVisibility()~=vis then btn:SetVisibility(vis) end
+        if btn:GetRenderOpacity()~=alpha then btn:SetRenderOpacity(alpha) end
+    end
     function N.mount(c)
         local ref=find(c)
         if not ref or not ref:IsValid() then return end
@@ -76,7 +120,7 @@ return function()
         -- Title buttons can be individually anchored in a canvas.
         if not c.pause and anchor==ref and isa(parent,"CanvasPanel") then
             local sl=ref.Slot
-            local pos=sl:GetPosition()
+            local pos=original(ref)
             local dim=sl:GetSize()
             local h=dim.Y>10 and dim.Y or ref:GetDesiredSize().Y
             if h<=0 then return end
@@ -89,12 +133,12 @@ return function()
                 nextSlot:SetPosition({X=pos.X-26,Y=pos.Y-h*0.04})
                 for _,w in ipairs({ref,c.host.button_continue}) do
                     if w and w:IsValid() and w:GetParent():GetFullName()==parent:GetFullName() then
-                        local xy=w.Slot:GetPosition()
+                        local xy=original(w)
                         w.Slot:SetPosition({X=xy.X,Y=xy.Y-h*1.16})
                     end
                 end
             end)
-            if ok then return btn end
+            if ok then pcall(liftTitle,parent,h);return btn end
             btn:RemoveFromParent()
         end
     end
