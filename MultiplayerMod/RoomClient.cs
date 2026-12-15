@@ -24,6 +24,24 @@ public sealed class RoomClient
     long serial, offset, nextPing, lastReply, nextStatus, retryAt, nextLive;
     int used, retries;
     bool playing, loaded;
+    string world="-", visibility="private";
+    // Match the running Steam account to its locally cached profile name.
+    // Never send account IDs or read the Steam account login name.
+    static string Persona() {
+        try {
+            const string key=@"HKEY_CURRENT_USER\Software\Valve\Steam";
+            string root=Microsoft.Win32.Registry.GetValue(key,"SteamPath",null) as string;
+            uint account=unchecked((uint)(int)Microsoft.Win32.Registry.GetValue(key+@"\ActiveProcess","ActiveUser",0));
+            if(account==0 || String.IsNullOrEmpty(root)) return "-";
+            string id=(76561197960265728UL+account).ToString();
+            string data=Read(Path.Combine(root,"config","loginusers.vdf"));
+            var user=Regex.Match(data,"\""+id+"\"\\s*\\{([^}]*)\\}");
+            var m=Regex.Match(user.Groups[1].Value,"\"PersonaName\"\\s*\"([^\"\\r\\n]+)\"",RegexOptions.IgnoreCase);
+            string n=Regex.Replace(m.Groups[1].Value,@"[\p{Cc}\p{Cf}]","").Trim();
+            if(n.Length>32) n=n.Substring(0,Char.IsHighSurrogate(n[31])?31:32);
+            return n.Length==0?"-":n;
+        } catch(Exception) {return "-";}
+    }
     Uri endpoint;
     ClientWebSocket socket;
     Task<WebSocketReceiveResult> receiving;
@@ -41,7 +59,7 @@ public sealed class RoomClient
     void Publish()
     {
         string s=String.Join("\t",instance,phase,role,code,name,peer,ping,peerPing,
-                             serial.ToString(),notice,ticket);
+                             serial.ToString(),notice,ticket,visibility,world);
         if(s==lastStatus && Now<nextStatus) return;
         try {
             File.WriteAllText(Status+".tmp",s+"\n",Utf8);
@@ -91,6 +109,7 @@ public sealed class RoomClient
     void Finish(string reason)
     {
         Disconnect();
+        world="-";visibility="private";
         phase="idle"; role="-"; code="-"; retryAt=0;
         Notify(reason);
     }
@@ -119,8 +138,9 @@ public sealed class RoomClient
 
     void Lost()
     {
+        bool wasPlaying=playing;
         Disconnect();
-        if(role=="-" || ++retries>3) {Finish("offline");return;}
+        if(role=="-" || role=="list" || wasPlaying || ++retries>3) {Finish("offline");return;}
         phase="retry"; retryAt=Now+retries*2000;
         if(role=="host") code="-";
         Notify("retry");
@@ -135,9 +155,9 @@ public sealed class RoomClient
         string[] f=line.Split('\t');
         if(f.Length<2 || f[0]!=instance) return;
         string cmd=f[1];
-        if(cmd=="EXIT") {
+        if(cmd=="EXIT" || cmd=="DISBAND") {
             if(socket!=null && socket.State==WebSocketState.Open)
-                try {Send("EXIT");} catch(Exception) { }
+                try {Send(cmd);} catch(Exception) { }
             Finish("closed"); return;
         }
         if(cmd=="COPY" && code!="-") {
@@ -145,17 +165,27 @@ public sealed class RoomClient
             catch(Exception) {Notify("clipboard");}
             return;
         }
+        if(role=="host" && (cmd=="public" || cmd=="private")) {
+            Send("VIS\t"+cmd); return;
+        }
+        if(phase=="idle" && cmd=="list") {
+            role="list";retries=0;Connect();return;
+        }
         if(phase=="idle" && (cmd=="host" || cmd=="join") && f.Length==4) {
-            if(!Regex.IsMatch(f[2],@"^[a-zA-Z0-9 _-]{1,18}$") ||
-               (cmd=="join" && !Regex.IsMatch(f[3],@"^[0-9]{6}$"))) {
-                Notify("invalid");return;
-            }
-            name=f[2]; code=cmd=="host"?"-":f[3]; role=cmd;
+            name=Persona();
+            if(name=="-") {Finish("steam");return;}
+            if(cmd=="host") {
+                if(f[2]!="public" && f[2]!="private") {Finish("invalid");return;}
+                visibility=f[2];
+                world=f[3]=="-"?Guid.NewGuid().ToString("N"):f[3];
+                if(!Regex.IsMatch(world,"^[a-f0-9]{32}$")) {Finish("invalid");return;}
+            } else if(!Regex.IsMatch(f[3],@"^[0-9]{6}$")) {Finish("invalid");return;}
+            code=cmd=="host"?"-":f[3];role=cmd;
             retries=0;
             Notify("connecting"); Connect();return;
         }
         if(role=="host" && ticket!="-" && f.Length==3 && f[2]==ticket &&
-           (cmd=="ACCEPT" || cmd=="DENY" || cmd=="KICK")) Send(cmd+"\t"+ticket);
+           (cmd=="ACCEPT" || cmd=="DENY" || cmd=="KICK" || cmd=="BAN")) Send(cmd+"\t"+ticket);
     }
 
     void Message(string msg)
@@ -163,7 +193,18 @@ public sealed class RoomClient
         string[] f=msg.Split(new char[]{'\t'},3);
         if(f.Length<2) throw new IOException();
         switch(f[0]) {
+        case "LIST":
+            File.WriteAllText("room.list",instance+"\n"+msg.Substring(5),Utf8);
+            Finish("listed");break;
+        case "WORLDID":
+            if(!Regex.IsMatch(f[1],"^[a-f0-9]{32}$") || (world!="-" && world!=f[1]))
+                {Finish("invalid");break;}
+            world=f[1];break;
+        case "PROMOTE":
+            EndPlay();role="host";code=f[1];visibility=f[2];phase="room";Notify("promoted");break;
+        case "VIS": visibility=f[1];Notify("visibility");break;
         case "ROOM":
+            if(visibility=="public") Send("VIS\tpublic");
             code=f[1]; phase="room"; Notify("created"); break;
         case "WAIT":
             phase="wait"; Notify("requested");break;
@@ -228,7 +269,8 @@ public sealed class RoomClient
         if(connecting!=null) {
             if(!connecting.IsCompleted) return;
             connecting.GetAwaiter().GetResult(); connecting=null;
-            Send("OPEN\t1\t"+role+"\t"+name+"\t"+code);
+            if(role=="list") Send("LIST\t2");
+            else Send("OPEN\t2\t"+role+"\t"+name+"\t"+code+"\t"+(role=="host"?world:"-"));
             nextPing=0;
         }
         for(int i=0;i<16 && socket!=null;i++) {
@@ -242,6 +284,7 @@ public sealed class RoomClient
             else if(used==buffer.Length) throw new IOException();
         }
         if(socket==null) return;
+        if(role=="list") return;
         if(Now>=nextPing) {
             Send("PING\t"+Now+"\t"+(ping=="-"?"0":ping)); nextPing=Now+3000;
         }
@@ -257,7 +300,7 @@ public sealed class RoomClient
     {
         instance=Read(Live).Split('\t')[0];
         if(instance.Length==0) return;
-        Notify("idle");
+        name=Persona();Notify("idle");
         try {
             while(true) {
                 if(Now>=nextLive) {
@@ -265,7 +308,7 @@ public sealed class RoomClient
                     if((DateTime.UtcNow-File.GetLastWriteTimeUtc(Live)).TotalSeconds>90) break;
                     string live=Read(Live);
                     if(live!="" && live.Split('\t')[0]!=instance) break;
-                    loaded=live==instance+"\tplay";
+                    loaded=world!="-" && live==instance+"\tplay\t"+world;
                 }
                 try {HandleCommand();Pump();}
                 catch(Exception e) {
