@@ -1,4 +1,4 @@
--- LUTTNet v0.13.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.14.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -2529,6 +2529,17 @@ do
             local mgr=getMgr()
             return mgr~=nil and mgr.DecorationsFullyLoaded~=false
         end,function() return connected end)
+        function rooms.position()
+            if not connected or travel.map=="-" or travel.map~=travel.peer or not target
+                or not safeProxy(puppet) or puppet.bHidden then return end
+            local pc=UEHelpers.GetPlayerController()
+            if not isvalid(pc) then return end
+            local lib=StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary")
+            local pos=puppet:K2_GetActorLocation()
+            local screen={}
+            if lib:ProjectWorldLocationToWidgetPosition(pc,{X=pos.X,Y=pos.Y,Z=pos.Z+95},screen,true)
+                and screen.X and screen.Y then return {X=screen.X,Y=screen.Y} end
+        end
         require("room_ui")(rooms,log)
     end)
     if not ok then log("Multiplayer menu unavailable: %s",tostring(reason)) end
@@ -2537,4 +2548,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.13.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.14.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
