@@ -9,7 +9,7 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## Time Until Full Release
+## Deadline To Full Release
 
 <img src="https://i.countdownmail.com/97roa2.gif" style="width:100%!important;max-width:482px!important;" border="0" alt="countdownmail.com"/>
 
