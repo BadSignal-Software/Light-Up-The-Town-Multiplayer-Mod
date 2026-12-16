@@ -60,3 +60,20 @@ s.tick(10.4,"Market",false,out,target,true)
 assert(plays==1 and locks==1)
 s.tick(12,"Market",false,out,target,true)
 assert(locks==0)
+
+local request
+local old=io.open
+io.open=function(path)
+    if path=="room.live" then return {read=function() return "abc\tplay\tworld" end,close=function() end} end
+    assert(path=="room.barn")
+    return {write=function(_,a,b) request=a..b end,close=function() end}
+end
+s=make({base="",send=function() end,log=print,valid=function(x) return x~=nil end})
+for _,t in ipairs({20,22}) do
+    target.t=t
+    s.receive({"barn",k,"leaving"},false,k,k,t)
+    s.tick(t,k,false,barn,target,true)
+    if t==20 then assert(not request) end
+end
+assert(request=="abc\tbarn")
+io.open=old
