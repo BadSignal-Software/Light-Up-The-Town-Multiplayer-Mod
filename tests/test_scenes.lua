@@ -77,3 +77,25 @@ for _,t in ipairs({20,22}) do
 end
 assert(request=="abc\tbarn")
 io.open=old
+
+local door=pawn(10,20,30)
+function door:GetFullName() return "garage" end
+local function node(child)
+    return {GetOwner=function() return door end,AttachChildren={ForEach=function(_,fn)
+        if child then fn(1,{get=function() return child end}) end
+    end}}
+end
+local mesh=node()
+door.RootComponent=node(node(mesh))
+mesh.AttachParent=door.RootComponent
+mesh.Mobility=2
+mesh.GetFName=function() return {ToString=function() return "Panel" end} end
+mesh.RelativeLocation={X=0,Y=0,Z=0}
+mesh.RelativeRotation={Pitch=0,Yaw=0,Roll=0}
+local height
+function mesh:K2_SetRelativeLocationAndRotation(p) height=p.Z end
+function FindAllOf(name) if name=="BP_AnimObject_GarageDoor_C" then return {door} end end
+s=make({controller=function() return pc end,send=function() end,log=print,valid=function(x) return x~=nil end})
+s.receive({"garage",k,"10_20_Panel","0","0","150","0","0","0"},false,k,k,30)
+s.tick(30,k,false,out,target,true)
+assert(height==150)
