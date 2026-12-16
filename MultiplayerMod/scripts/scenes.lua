@@ -97,7 +97,7 @@ return function(api)
             state.due=0
             pcall(S.tick,os.clock(),"-",false,nil,nil,false)
         end
-        state={due=0, retry=0, attempts=0, clocks={}, changed={},sent={},doors={},started={}}
+        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},started={}}
     end
     S.reset()
     -- Both traces hold the pawn at the origin during the intro, then at
@@ -119,17 +119,16 @@ return function(api)
         end
         return true
     end
-    local function fallback()
-        local f=io.open(api.base.."room.live","rb")
-        if not f then return false end
-        local instance=(f:read("*l") or ""):match("^([^\t]+)\tplay\t")
-        f:close()
-        if not instance then return false end
-        local out=io.open(api.base.."room.barn","wb")
-        if not out then return false end
-        out:write(instance,"\tbarn")
-        out:close()
-        return "game window fallback requested"
+    -- Tutorial_Home binds Dispatcher_InteractStart to this zero-argument
+    -- level event. Calling it avoids the guest's view-dependent NPC selection.
+    local function finishBarn(now)
+        local level=FindFirstOf("Tutorial_Home_C")
+        if not api.valid(level) then return "waiting for Tutorial_Home_C" end
+        -- Commit before dispatch: a callback can change the map or throw after
+        -- starting dialogue. Never replay it on subsequent host heartbeats.
+        state.dispatched=now
+        level:Interactable_DoneInBarn()
+        return "sent Interactable_DoneInBarn"
     end
     function S.receive(f,host,key,peer,now)
         if key=="-" or key~=peer or key~=f[2] then return end
@@ -173,6 +172,12 @@ return function(api)
         if playing and active then
             if id=="LS_01_CamMoveFromBarn" or id=="LS_01_ReturnCamToPlayer" then
                 state.departing=now+0.45
+                if not state.barnCamera then
+                    state.barnCamera=true
+                    api.log("barn departure camera started: %s",id)
+                end
+            elseif id=="LS_01a_ArrivingHome" or id=="LS_01b_BarnScene" then
+                state.introUntil=now+0.35
             end
             local q=player:GetCurrentTime()
             local t=q.Time.FrameNumber.Value*q.Rate.Denominator/q.Rate.Numerator
@@ -237,13 +242,6 @@ return function(api)
                     (byChuck and (not state.ending or state.pendingScene=="LS_HomeTutEnd"))))
                 if not ok and not state.gateError then state.gateError=true;api.log("interaction gate: %s",tostring(err)) end
             end
-            if not host and here and p.Z>7200 and now<(state.exitUntil or 0) and target and (not there or state.camera)
-                and now-target.t<1 and now>=(state.departing or 0) and now>=state.retry and state.attempts<12 then
-                state.retry=now+2
-                state.attempts=state.attempts+1
-                local _,result=pcall(api.base and state.attempts>1 and fallback or interact)
-                api.log("barn exit attempt %d: %s",state.attempts,tostring(result))
-            end
             if host and there and now>=state.due and now<(state.departing or 0) then
                 api.send("CAMP2\tbarn\tTutHome\tleaving")
             elseif host and not here and there and now>=state.due then
@@ -258,6 +256,27 @@ return function(api)
                     if not ok and not state.warned then
                         state.warned=true
                         api.log("scene clock: %s",tostring(err))
+                    end
+                end
+            end
+        end
+        -- Sample the local camera first so a manual exit, overlapping
+        -- intro or repeated packet cannot start the same sequence twice.
+        if active and not host and key=="TutHome" and not state.barnCamera and state.authorized then
+            if state.dispatched then
+                if not state.warnedExit and now-state.dispatched>5 then
+                    state.warnedExit=true
+                    api.log("barn departure camera not observed after event; manual E available")
+                end
+            elseif now<(state.exitUntil or 0) and now>=(state.introUntil or 0)
+                and target and now-target.t<1 and now>=state.retry then
+                local p=pawn:K2_GetActorLocation()
+                if p.Z>7200 and locked(p.X,p.Y,p.Z) and (state.camera or not locked(target.x,target.y,target.z)) then
+                    state.retry=now+0.5
+                    local ok,result=pcall(finishBarn,now)
+                    if result~=state.lastExit then
+                        state.lastExit=result
+                        api.log("barn exit %s: %s",ok and "status" or "error",tostring(result))
                     end
                 end
             end
