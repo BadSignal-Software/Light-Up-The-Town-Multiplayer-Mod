@@ -52,13 +52,23 @@ return function(api)
         state.lock=lock
     end
     local function garage(host)
-        local class=StaticFindObject("/Script/Engine.SceneComponent")
+        -- This build exposes AttachChildren but no callable GetComponentsByClass.
+        local function walk(parent,visit,depth)
+            if depth>12 or not api.valid(parent) then return end
+            parent.AttachChildren:ForEach(function(_,ref)
+                local child=ref:get()
+                if api.valid(child) and api.valid(child:GetOwner()) and
+                    child:GetOwner():GetFullName()==parent:GetOwner():GetFullName() then
+                    visit(child)
+                    walk(child,visit,depth+1)
+                end
+            end)
+        end
         for _,door in ipairs(FindAllOf("BP_AnimObject_GarageDoor_C") or {}) do
             if api.valid(door) then
                 local base=door:K2_GetActorLocation()
                 local prefix=string.format("%.0f_%.0f_",base.X,base.Y)
-                door:GetComponentsByClass(class):ForEach(function(_,ref)
-                    local c=ref:get()
+                walk(door.RootComponent,function(c)
                     if not api.valid(c) or not api.valid(c.AttachParent) or c.Mobility~=2 then return end
                     local token=prefix..c:GetFName():ToString()
                     local p,r=c.RelativeLocation,c.RelativeRotation
@@ -76,7 +86,7 @@ return function(api)
                             state.doors[token]=nil
                         end
                     end
-                end)
+                end,1)
             end
         end
     end
