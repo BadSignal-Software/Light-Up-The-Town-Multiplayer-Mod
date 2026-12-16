@@ -111,14 +111,21 @@ step("Show nametags   on")
 assert(not r.tags)
 step("Choose save")
 step("Slot 1     Start fresh")
-step("Start")
+step("Create room")
 assert(launches==2 and r.phase=="connecting")
 local new=files[dir.."room.live"]:match("^(.-)\t")
 files[dir.."room.command"]=nil
-files[dir.."room.status"]=new.."\task\thost\t123456\tBean 2\tOtter\t7\t-\t2\trequest\tabcd\tprivate\t"..world
+files[dir.."room.status"]=new.."\task\thost\t123456\tBean 2\tOtter\t7\t-\t2\trequest\tabcd\tprivate\t-"
 step()
 step("Accept")
 assert(files[dir.."room.command"]==new.."\tACCEPT\tabcd\n")
+files[dir.."room.command"]=nil
+files[root.."room.request"]=nil
+files[dir.."room.status"]=new.."\tlobby\thost\t123456\tBean 2\tOtter\t7\t-\t3\tjoined\tabcd\tprivate\t-"
+step()
+assert(not files[root.."room.request"])
+step("Start game")
+assert(files[dir.."room.command"]==new.."\tGO\tabcd\n")
 mode=nil
 step()
 host=widget()
