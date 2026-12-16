@@ -2187,7 +2187,7 @@ town = require("town")({
 })
 campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
-travel.scenes=require("scenes")({controller=UEHelpers.GetPlayerController,valid=isvalid,send=send,log=log})
+travel.scenes=require("scenes")({base=BASE,controller=UEHelpers.GetPlayerController,valid=isvalid,send=send,log=log})
 -- Temporary multiplayer testing shortcut. Only queue work from input callbacks.
 do
     local function grant()
