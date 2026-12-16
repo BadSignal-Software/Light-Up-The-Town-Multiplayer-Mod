@@ -54,6 +54,38 @@ public sealed class RoomClient
         catch(IOException) {return "";}
     }
 
+    // Fixed tutorial action only. Never send input to the desktop or another app.
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool PostMessageW(IntPtr window,uint msg,IntPtr key,IntPtr data);
+    long nextBarn;
+    void BarnExit()
+    {
+        const string file="room.barn";
+        if(!File.Exists(file)) return;
+        try {
+            var age=(DateTime.UtcNow-File.GetLastWriteTimeUtc(file)).TotalMilliseconds;
+            string request=Read(file);
+            File.Delete(file);
+            if(!playing || role!="join" || !loaded || age<0 || age>450 ||
+               request!=instance+"\tbarn" || Now<nextBarn) return;
+            var hwnd=GetForegroundWindow();
+            if(hwnd==IntPtr.Zero) return;
+            foreach(var game in Process.GetProcessesByName("LightUpTheTown-Win64-Shipping")) {
+                using(game) {
+                    if(game.MainWindowHandle!=hwnd || GetForegroundWindow()!=hwnd) continue;
+                    nextBarn=Now+1500;
+                    if(PostMessageW(hwnd,0x100,(IntPtr)0x45,(IntPtr)0x120001)) {
+                        Thread.Sleep(100);
+                        PostMessageW(hwnd,0x101,(IntPtr)0x45,(IntPtr)unchecked((int)0xC0120001));
+                    }
+                    return;
+                }
+            }
+        } catch(Exception) { /* A disappearing game window must not end the room. */ }
+    }
+
     void Notify(string text) {notice=text; serial++;}
 
     void Publish()
@@ -324,6 +356,7 @@ public sealed class RoomClient
                     File.WriteAllText("room_error.txt",DateTime.UtcNow.ToString("s")+" "+e.GetType().Name,Utf8);
                     Lost();
                 }
+                BarnExit();
                 Publish();
                 Thread.Sleep(socket==null?100:25);
             }
