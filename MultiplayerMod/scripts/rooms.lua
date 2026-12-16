@@ -8,7 +8,7 @@ return function(base, log, gameplayReady, direct)
         promoted="You are now the host", visibility="Room visibility updated",
         banned="Room ban applied", idle="Ready to play", connecting="Connecting to the relay...", created="Room created",
         requested="Waiting for host approval", request="Someone wants to join",
-        paired="Room joined. Opening your world...", ready="Waiting for the other player to load",
+        joined="In the lobby. Waiting for the host.", paired="Opening multiplayer save...", ready="Waiting for the other player to load",
         playing="Both players are ready", left="Your friend left the room",
         kicked="Guest removed", declined="Join request declined", ended="The host ended the session",
         expired="Room expired after 10 minutes", timeout="Join request timed out",
@@ -196,6 +196,7 @@ return function(base, log, gameplayReady, direct)
                     if event=="banned" and R.role~="host" then msg="Banned from this room" end
                     if event=="kicked" and R.role~="host" then msg="Removed by the host" end
                     if event=="request" then msg=R.peer.." wants to join. Open Multiplayer." end
+                    if event=="joined" and R.role=="host" then msg=R.peer.." joined the lobby" end
                     if event=="playing" then msg=R.peer.." joined the game" end
                     if event~="idle" then R.notify(msg or "Room updated") end
                 end
