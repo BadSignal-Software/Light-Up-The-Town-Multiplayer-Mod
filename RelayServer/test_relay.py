@@ -97,6 +97,48 @@ class Rooms(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.expect(new, "END"), ["ended"])
         self.assertNotIn(code, self.relay.rooms)
 
+    async def test_host_controlled_lobby(self):
+        h = await self.client()
+        world = "a"*32
+        await h.send("OPEN\t3\thost\tHost\t-\t"+world)
+        code, = await self.expect(h, "ROOM")
+        await h.send("GO\t-")
+        await self.expect(h, "SOLO")
+        async def join():
+            g = await self.client()
+            await g.send("OPEN\t3\tjoin\tGuest\t"+code+"\t-")
+            return g
+        first = await join()
+        _, old = await self.expect(h, "ASK")
+        await self.expect(first, "WAIT")
+        await h.send("ACCEPT\t"+old)
+        await self.expect(h, "LOBBY")
+        await self.expect(first, "LOBBY")
+        await h.send("KICK\t"+old)
+        await self.expect(first, "END")
+        await self.expect(h, "LEFT")
+        await h.send("VIS\tpublic")
+        await self.expect(h, "VIS")
+        g = await join()
+        _, ticket = await self.expect(h, "LOBBY")
+        self.assertEqual(await self.expect(g, "LOBBY"), ["Host", ticket])
+        await g.send("GO\t"+ticket)
+        await g.send("READY\t"+ticket)
+        await g.send("PING\t5\t1")
+        await self.expect(g, "PONG")
+        await self.expect(h, "PEERPING")
+        await h.send("GO\t"+old)
+        await h.send("PING\t6\t1")
+        await self.expect(h, "PONG")
+        await self.expect(g, "PEERPING")
+        await h.send("GO\t"+ticket)
+        for p in (h, g):
+            self.assertEqual(await self.expect(p, "WORLDID"), [world])
+            await self.expect(p, "PAIR")
+            await p.send("READY\t"+ticket)
+        for p in (h, g):
+            await self.expect(p, "START")
+
     async def test_directory_migration_ban_and_disband(self):
         world = "a"*32
         async def listing():
