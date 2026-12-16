@@ -393,8 +393,19 @@ return function(R,log)
         local badge=resolve(tagHost)
         if badge then badge.Slot:SetPosition(p) end
     end
+    local loading=false
     local function render()
         R.poll()
+        if R.phase=="loading" then
+            if not loading then
+                loading=true
+                R.onTitle=false
+                clear()
+                source=nil
+            end
+            return
+        end
+        loading=false
         local c=find("Widget_Pause_C") or find("W_MainMenu_C")
         R.onTitle=c and not c.pause
         source=nil
@@ -462,26 +473,33 @@ return function(R,log)
         local ok,err=pcall(fn)
         if not ok and err~=lastError then log("rooms: %s",tostring(err));lastError=err end
     end
+    -- Serialize key handling with widget polling. Never queue a second
+    -- game-thread callback while the previous render is still running.
+    local queuedKey
     LoopAsync(100,function()
         if pending then return false end
         pending=true
         local ok=pcall(ExecuteInGameThread,function()
-            pending=false
             safe(function()
+                local fn=queuedKey
+                queuedKey=nil
+                if fn and not loading then safe(fn) end
                 if os.clock()>=scanAt or revision<0 and screen then
                     scanAt=os.clock()+0.4
                     render()
                 end
+                if loading then return end
                 if source then pcall(function() N.mirror(resolve(source),resolve(button)) end) end
                 focus(false)
                 safe(nametag)
             end)
+            pending=false
         end)
         if not ok then pending=false end
         return false
     end)
     local function key(k,fn)
-        RegisterKeyBind(k,function() ExecuteInGameThread(function() safe(fn) end) end)
+        RegisterKeyBind(k,function() if not loading then queuedKey=fn end end)
     end
     key(Key.LEFT_MOUSE_BUTTON or 1,function()
         if os.clock()-clicked<0.16 then return end
