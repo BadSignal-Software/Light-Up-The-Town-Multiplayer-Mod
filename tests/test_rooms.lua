@@ -101,8 +101,9 @@ RegisterKeyBind=function(k,f) keys[k]=f end
 ui(r,function(fmt,msg) error(fmt:format(msg)) end)
 local function step(s)
     clock=clock+1
-    if s then hover=s;keys[1]();hover=nil end
+    if s then hover=s;keys[1]() end
     loop()
+    hover=nil
 end
 step()
 step("multiplayer")
@@ -139,3 +140,12 @@ step()
 step("Copy code     123  456")
 assert(files[dir.."room.command"]==new.."\tCOPY\tabcd\n", tostring(files[dir.."room.command"]).." "..r.phase.." "..r.notice)
 keys[27]()
+
+step()
+files[dir.."room.status"]=new.."\tloading\thost\t123456\tBean 2\tOtter\t7\t-\t4\tloading\tabcd\tprivate\t"..world
+step()
+assert(r.phase=="loading")
+local count=n
+keys[0x74]()
+step()
+assert(n==count,"created widgets during loading")
