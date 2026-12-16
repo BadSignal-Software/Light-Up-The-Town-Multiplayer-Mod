@@ -109,9 +109,22 @@ return function(api)
         end
         return true
     end
+    local function fallback()
+        local f=io.open(api.base.."room.live","rb")
+        if not f then return false end
+        local instance=(f:read("*l") or ""):match("^([^\t]+)\tplay\t")
+        f:close()
+        if not instance then return false end
+        local out=io.open(api.base.."room.barn","wb")
+        if not out then return false end
+        out:write(instance,"\tbarn")
+        out:close()
+        return "game window fallback requested"
+    end
     function S.receive(f,host,key,peer,now)
         if key=="-" or key~=peer or key~=f[2] then return end
         if f[1]=="barn" and key=="TutHome" and not host and (f[3]=="outside" or f[3]=="leaving") then
+            state.authorized=true
             state.exitUntil=now+1
             state.camera=f[3]=="leaving"
         elseif f[1]=="garage" and not host and key=="TutHome" and f[3] and #f[3]<100 then
@@ -210,7 +223,7 @@ return function(api)
                         pcall(interact)
                     end
                 end
-                local ok,err=pcall(gate,not host and ((here and p.Z>7200) or
+                local ok,err=pcall(gate,not host and ((here and p.Z>7200 and not state.authorized) or
                     (byChuck and (not state.ending or state.pendingScene=="LS_HomeTutEnd"))))
                 if not ok and not state.gateError then state.gateError=true;api.log("interaction gate: %s",tostring(err)) end
             end
@@ -218,7 +231,7 @@ return function(api)
                 and now-target.t<1 and now>=(state.departing or 0) and now>=state.retry and state.attempts<12 then
                 state.retry=now+2
                 state.attempts=state.attempts+1
-                local _,result=pcall(interact)
+                local _,result=pcall(api.base and state.attempts>1 and fallback or interact)
                 api.log("barn exit attempt %d: %s",state.attempts,tostring(result))
             end
             if host and there and now>=state.due and now<(state.departing or 0) then
