@@ -23,7 +23,7 @@ public sealed class RoomClient
     string notice="-", ping="-", peerPing="-", lastStatus="";
     long serial, offset, nextPing, lastReply, nextStatus, retryAt, nextLive;
     int used, retries;
-    bool playing, loaded;
+    bool playing, loaded, launched;
     string world="-", visibility="private";
     // Match the running Steam account to its locally cached profile name.
     // Never send account IDs or read the Steam account login name.
@@ -59,7 +59,7 @@ public sealed class RoomClient
     void Publish()
     {
         string s=String.Join("\t",instance,phase,role,code,name,peer,ping,peerPing,
-                             serial.ToString(),notice,ticket,visibility,world);
+                             serial.ToString(),notice,ticket,visibility,launched?world:"-");
         if(s==lastStatus && Now<nextStatus) return;
         try {
             File.WriteAllText(Status+".tmp",s+"\n",Utf8);
@@ -109,7 +109,7 @@ public sealed class RoomClient
     void Finish(string reason)
     {
         Disconnect();
-        world="-";visibility="private";
+        world="-";visibility="private";launched=false;loaded=false;
         phase="idle"; role="-"; code="-"; retryAt=0;
         Notify(reason);
     }
@@ -184,6 +184,10 @@ public sealed class RoomClient
             retries=0;
             Notify("connecting"); Connect();return;
         }
+        if(cmd=="GO" && role=="host" && f.Length==3 && f[2]==ticket &&
+           (phase=="room" || phase=="lobby")) {
+            Send("GO\t"+ticket);return;
+        }
         if(role=="host" && ticket!="-" && f.Length==3 && f[2]==ticket &&
            (cmd=="ACCEPT" || cmd=="DENY" || cmd=="KICK" || cmd=="BAN")) Send(cmd+"\t"+ticket);
     }
@@ -201,7 +205,7 @@ public sealed class RoomClient
                 {Finish("invalid");break;}
             world=f[1];break;
         case "PROMOTE":
-            EndPlay();role="host";code=f[1];visibility=f[2];phase="room";Notify("promoted");break;
+            EndPlay();role="host";code=f[1];visibility=f[2];phase="solo";Notify("promoted");break;
         case "VIS": visibility=f[1];Notify("visibility");break;
         case "ROOM":
             if(visibility=="public") Send("VIS\tpublic");
@@ -210,7 +214,12 @@ public sealed class RoomClient
             phase="wait"; Notify("requested");break;
         case "ASK":
             peer=f[1]; ticket=f[2]; phase="ask"; Notify("request");break;
+        case "SOLO":
+            launched=true;phase="solo";Notify("paired");break;
+        case "LOBBY":
+            peer=f[1];ticket=f[2];phase="lobby";Notify("joined");break;
         case "PAIR":
+            launched=true;
             peer=f[1]; ticket=f[2]; phase="loading"; Notify("paired");break;
         case "START":
             if(f[1]!=ticket || phase!="ready") throw new IOException();
@@ -233,7 +242,7 @@ public sealed class RoomClient
             ping=Math.Max(0,Now-Int64.Parse(f[1])).ToString();
             break;
         case "PEERPING": peerPing=f[1];break;
-        case "LEFT": EndPlay(); phase="room"; Notify(f[1]);break;
+        case "LEFT": EndPlay(); phase=launched?"solo":"room"; Notify(f[1]);break;
         case "END": Finish(f[1]);break;
         default: throw new IOException();
         }
@@ -269,8 +278,8 @@ public sealed class RoomClient
         if(connecting!=null) {
             if(!connecting.IsCompleted) return;
             connecting.GetAwaiter().GetResult(); connecting=null;
-            if(role=="list") Send("LIST\t2");
-            else Send("OPEN\t2\t"+role+"\t"+name+"\t"+code+"\t"+(role=="host"?world:"-"));
+            if(role=="list") Send("LIST\t3");
+            else Send("OPEN\t3\t"+role+"\t"+name+"\t"+code+"\t"+(role=="host"?world:"-"));
             nextPing=0;
         }
         for(int i=0;i<16 && socket!=null;i++) {

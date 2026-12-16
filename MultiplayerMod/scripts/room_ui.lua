@@ -214,7 +214,7 @@ return function(R,log)
             line("Start or join a room from the main menu.",17)
         elseif R.phase=="idle" and screen=="public" then
             line("Open rooms",32)
-            line("Choose a host you trust. Joining needs approval.",15)
+            line("Join a trusted host. They choose when to start.",15)
             local first=R.first or 1
             if first>#R.list then first=1 end
             if #R.list==0 then line("No open rooms yet",18) end
@@ -243,9 +243,9 @@ return function(R,log)
             end
             big("Back",lilac,function() change("host") end)
         elseif R.phase=="idle" and screen=="start" then
-            line("Start room",32)
+            line("Create room",32)
             line("Slot "..R.slot.."     "..R.visibility,20)
-            pair("Back","Start",function() change("saves") end,function()
+            pair("Back","Create room",function() change("saves") end,function()
                 if R.command("host",R.choice) then back() end
             end)
         elseif R.phase=="idle" and screen=="join" then
@@ -261,7 +261,7 @@ return function(R,log)
                 line("Lobby settings",32)
                 visibility()
                 tags()
-                line("Public rooms list your Steam name. Approve friends only.",14)
+                line("Public rooms allow anyone in. Private rooms need approval.",14)
                 pair("Back","Choose save",back,function() change("saves") end)
             else
                 line("Multiplayer",34)
@@ -273,7 +273,8 @@ return function(R,log)
             end
         else
             local host=R.role=="host"
-            local titles={connecting="Connecting...",retry="Reconnecting...",room="Invite a friend",
+            local titles={connecting="Connecting...",retry="Reconnecting...",room="Lobby   1 / 2",solo="Playing solo   1 / 2",
+                lobby=host and "Lobby   2 / 2" or "Waiting for host to start",
                 wait="Waiting for approval",ask="Join request",loading="Opening save...",
                 ready="Waiting for your friend",playing="Playing together"}
             line(titles[R.phase] or "Multiplayer",28)
@@ -310,6 +311,9 @@ return function(R,log)
                 end,lilac,coral)
             else
                 tags()
+                if host and (R.phase=="room" or R.phase=="lobby") then
+                    big(R.phase=="room" and "Start solo" or "Start game",mint,cmd("GO"))
+                end
                 if host and R.phase~="connecting" and R.phase~="retry" then
                     visibility()
                     if R.peer~="-" and R.phase~="ask" then

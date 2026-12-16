@@ -35,7 +35,7 @@ systemctl is-active luttnet caddy
 
 This tests both transports, backs up the installed Python server, replaces it and restarts LUTTNet. It leaves the existing Caddy site, certificates, virtual environment and config intact. If the service fails its startup check the script restores the previous server. Use the full installer instead if dependencies have changed.
 
-Rooms created by the older client stay private and require another older client. Both players need version 0.0.19 and Save Manager 1.1 for public rooms and recent worlds. Listing is opt-in. The directory returns open room codes and display names. Room bans use the connection IP obtained via Caddy and expire with the room. A guest inherits a playing room when its host disconnects, unless the host disbands it.
+Both players need LUTTNet 0.0.20 and Save Manager 1.1 for the host-controlled lobby. Protocol 3 lists only compatible rooms and allows public entry without approval. Private requests require approval. The relay keeps older clients in separate rooms with their original rules. Listing is opt-in. The directory returns open room codes and display names. Room bans use the connection IP obtained via Caddy and expire with the room. A guest inherits a playing room when its host disconnects, unless the host disbands it.
  A restart ends active games. Existing `/etc/caddy/luttnet.site` and `/opt/luttnet/config.json` are preserved. Compare them with the shipped examples when updating. After edits, validate and reload Caddy or restart the relay as appropriate.
 
 ```sh
@@ -60,7 +60,7 @@ Point `luttnet.duckdns.org` at the Pi's public IP first. Edit the site address i
 ## Acceptance test
 
 1. Start with two disposable save slots and matching mod builds. Sign into different Steam profiles and connect one PC from outside the host network. Confirm certificate issuance, six digits including any leading zeros, clipboard copy and a clear bad-code message.
-2. Host from the title screen. Decline once, then accept the second request. Check that the correct multiplayer slot loads automatically on each PC. Confirm a new backup on **each** PC before making changes.
+2. Host from the title screen. Decline once, then accept the second request. Confirm both players remain in the lobby. Check the roster, kick and rejoin. Press Start game and check the selected slot loads. Repeat in public mode without an approval prompt. Confirm a new backup on **each** PC before making changes.
 3. Open pause on each PC and check the code, roles and pings. Verify the host's decorations arrive, then place a light and travel to another map. Check notifications after closing the panel.
 4. Kick the guest and rejoin. Then leave as the guest, end as host, and check that the old room code fails. Check that pause offers settings only when offline. Check repeated pause/resume, a network interruption, a host restart and a new room code.
 5. To repeat the automated tests, run `/opt/luttnet/venv/bin/python -B -m unittest -v test_memory test_relay` from this source directory. The repository root also supports `lua tests/test_rooms.lua` with Lua 5.3+ for simulated menus.
