@@ -2187,6 +2187,7 @@ town = require("town")({
 })
 campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
+travel.scenes=require("scenes")({valid=isvalid,send=send,log=log})
 -- Temporary multiplayer testing shortcut. Only queue work from input callbacks.
 do
     local function grant()
@@ -2202,6 +2203,7 @@ function travel.reset()
     travel.grants=0
     town.leave()
     campaign.travel()
+    travel.scenes.reset()
     travel.retry = 0
     coats.reset()
     joinExisting = {}
@@ -2253,6 +2255,7 @@ local function handle(line)
                 target = nil
                 reset_throws()
                 campaign.travel()
+                travel.scenes.reset()
                 progress.reset()
                 coats.reset()
                 heldWanted,heldKey,lastHeldKey,lastIdent = nil,"-","",nil
@@ -2268,6 +2271,7 @@ local function handle(line)
             return
         end
         if kind=="CAMP2" then
+            if town.ready() then travel.scenes.receive(f,town.host(),travel.map,travel.peer,os.clock()) end
             if town.ready() and not pauseProgress then campaign.receive(f,town.host(),travel.map,travel.peer) end
             return
         end
@@ -2296,6 +2300,7 @@ local function handle(line)
         travel.reset()
         send("WORLD\t" .. travel.map)
     elseif kind == "BYE" then
+        travel.scenes.reset()
         town.start(nil)
         campaign.reset()
         travel.role=nil
@@ -2513,6 +2518,16 @@ on_tick = function()
         process_pending(1)
         verify_placements()
         apply_adjustments()
+        if travel.role and town.ready() then
+            local ok,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),getPawn(),target,together)
+            if ok and hide then
+                if puppet then remove_puppet() end
+                return
+            elseif not ok and travel.sceneError~=hide then
+                travel.sceneError=hide
+                log("scene sync: %s",tostring(hide))
+            end
+        end
         if not together then return end
         update_puppet()
         if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet,heldVisual) end
