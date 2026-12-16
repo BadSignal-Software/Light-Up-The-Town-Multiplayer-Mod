@@ -52,13 +52,23 @@ return function(api)
         state.lock=lock
     end
     local function garage(host)
-        local class=StaticFindObject("/Script/Engine.SceneComponent")
+        -- This build exposes AttachChildren but no callable GetComponentsByClass.
+        local function walk(parent,visit,depth)
+            if depth>12 or not api.valid(parent) then return end
+            parent.AttachChildren:ForEach(function(_,ref)
+                local child=ref:get()
+                if api.valid(child) and api.valid(child:GetOwner()) and
+                    child:GetOwner():GetFullName()==parent:GetOwner():GetFullName() then
+                    visit(child)
+                    walk(child,visit,depth+1)
+                end
+            end)
+        end
         for _,door in ipairs(FindAllOf("BP_AnimObject_GarageDoor_C") or {}) do
             if api.valid(door) then
                 local base=door:K2_GetActorLocation()
                 local prefix=string.format("%.0f_%.0f_",base.X,base.Y)
-                door:GetComponentsByClass(class):ForEach(function(_,ref)
-                    local c=ref:get()
+                walk(door.RootComponent,function(c)
                     if not api.valid(c) or not api.valid(c.AttachParent) or c.Mobility~=2 then return end
                     local token=prefix..c:GetFName():ToString()
                     local p,r=c.RelativeLocation,c.RelativeRotation
@@ -76,7 +86,7 @@ return function(api)
                             state.doors[token]=nil
                         end
                     end
-                end)
+                end,1)
             end
         end
     end
@@ -109,9 +119,22 @@ return function(api)
         end
         return true
     end
+    local function fallback()
+        local f=io.open(api.base.."room.live","rb")
+        if not f then return false end
+        local instance=(f:read("*l") or ""):match("^([^\t]+)\tplay\t")
+        f:close()
+        if not instance then return false end
+        local out=io.open(api.base.."room.barn","wb")
+        if not out then return false end
+        out:write(instance,"\tbarn")
+        out:close()
+        return "game window fallback requested"
+    end
     function S.receive(f,host,key,peer,now)
         if key=="-" or key~=peer or key~=f[2] then return end
         if f[1]=="barn" and key=="TutHome" and not host and (f[3]=="outside" or f[3]=="leaving") then
+            state.authorized=true
             state.exitUntil=now+1
             state.camera=f[3]=="leaving"
         elseif f[1]=="garage" and not host and key=="TutHome" and f[3] and #f[3]<100 then
@@ -210,7 +233,7 @@ return function(api)
                         pcall(interact)
                     end
                 end
-                local ok,err=pcall(gate,not host and ((here and p.Z>7200) or
+                local ok,err=pcall(gate,not host and ((here and p.Z>7200 and not state.authorized) or
                     (byChuck and (not state.ending or state.pendingScene=="LS_HomeTutEnd"))))
                 if not ok and not state.gateError then state.gateError=true;api.log("interaction gate: %s",tostring(err)) end
             end
@@ -218,7 +241,7 @@ return function(api)
                 and now-target.t<1 and now>=(state.departing or 0) and now>=state.retry and state.attempts<12 then
                 state.retry=now+2
                 state.attempts=state.attempts+1
-                local _,result=pcall(interact)
+                local _,result=pcall(api.base and state.attempts>1 and fallback or interact)
                 api.log("barn exit attempt %d: %s",state.attempts,tostring(result))
             end
             if host and there and now>=state.due and now<(state.departing or 0) then
