@@ -1,12 +1,93 @@
 -- Game thread only. Never keep sequence players or pawns across ticks.
 return function(api)
     local S, state = {}, {}
+    -- Only mask the guest's E in the two tutorial interaction zones.
+    -- A transient higher-priority mapping leaves the game's bindings intact.
+    local function gate(block)
+        if not block and not state.mask then return end
+        local sub=FindFirstOf("EnhancedInputLocalPlayerSubsystem")
+        if not api.valid(sub) then return end
+        if state.mask then
+            local ctx=state.mask
+            if api.valid(ctx) then
+                if block then return end
+                sub:RemoveMappingContext(ctx,{})
+            end
+            state.mask=nil
+        end
+        if block then
+            local ctx=StaticConstructObject(StaticFindObject("/Script/EnhancedInput.InputMappingContext"),sub)
+            local dummy=StaticConstructObject(StaticFindObject("/Script/EnhancedInput.InputAction"),ctx)
+            dummy.bConsumeInput=true
+            ctx:MapKey(dummy,{KeyName=FName("E")})
+            sub:AddMappingContext(ctx,1000,{})
+            state.mask=ctx
+        end
+    end
+    local function release(restore)
+        local lock=state.lock
+        if not lock then return end
+        local pc=api.controller()
+        if api.valid(pc) and pc:GetFullName()==lock.pc then
+            pc:SetIgnoreMoveInput(false)
+            state.lock=nil
+            local pawn=pc:K2_GetPawn()
+            if restore and lock.pos and api.valid(pawn) and pawn:GetFullName()==lock.pawn then
+                pawn:K2_SetActorLocation(lock.pos,false,{},true)
+            end
+        end
+    end
+    local function follow(id,now)
+        if state.lock then state.lock.untilTime=now+1;return end
+        local pc=api.controller()
+        if not api.valid(pc) then return end
+        local lock={pc=pc:GetFullName(),untilTime=now+1}
+        local pawn=pc:K2_GetPawn()
+        if id:find("Emile") and api.valid(pawn) then
+            local p=pawn:K2_GetActorLocation()
+            lock.pos={X=p.X,Y=p.Y,Z=p.Z}
+            lock.pawn=pawn:GetFullName()
+        end
+        pc:SetIgnoreMoveInput(true)
+        state.lock=lock
+    end
+    local function garage(host)
+        local class=StaticFindObject("/Script/Engine.SceneComponent")
+        for _,door in ipairs(FindAllOf("BP_AnimObject_GarageDoor_C") or {}) do
+            if api.valid(door) then
+                local base=door:K2_GetActorLocation()
+                local prefix=string.format("%.0f_%.0f_",base.X,base.Y)
+                door:GetComponentsByClass(class):ForEach(function(_,ref)
+                    local c=ref:get()
+                    if not api.valid(c) or not api.valid(c.AttachParent) or c.Mobility~=2 then return end
+                    local token=prefix..c:GetFName():ToString()
+                    local p,r=c.RelativeLocation,c.RelativeRotation
+                    if host then
+                        local data=string.format("%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f",p.X,p.Y,p.Z,r.Pitch,r.Yaw,r.Roll)
+                        if state.sent[token]~=data or state.refresh then
+                            api.send("CAMP2\tgarage\tTutHome\t"..token.."\t"..data)
+                            state.sent[token]=data
+                        end
+                    else
+                        local v=state.doors[token]
+                        if v and math.abs(v[1]-p.X)<1500 and math.abs(v[2]-p.Y)<1500 and math.abs(v[3]-p.Z)<1500 then
+                            c:K2_SetRelativeLocationAndRotation({X=v[1],Y=v[2],Z=v[3]},
+                                {Pitch=v[4],Yaw=v[5],Roll=v[6]},false,{},true)
+                            state.doors[token]=nil
+                        end
+                    end
+                end)
+            end
+        end
+    end
     function S.reset()
+        pcall(gate,false)
+        pcall(release,false)
         if state.changed and next(state.changed) then
             state.due=0
             pcall(S.tick,os.clock(),"-",false,nil,nil,false)
         end
-        state={due=0, retry=0, attempts=0, clocks={}, changed={}}
+        state={due=0, retry=0, attempts=0, clocks={}, changed={},sent={},doors={},started={}}
     end
     S.reset()
     -- Both traces hold the pawn at the origin during the intro, then at
@@ -33,6 +114,14 @@ return function(api)
         if f[1]=="barn" and key=="TutHome" and not host and (f[3]=="outside" or f[3]=="leaving") then
             state.exitUntil=now+1
             state.camera=f[3]=="leaving"
+        elseif f[1]=="garage" and not host and key=="TutHome" and f[3] and #f[3]<100 then
+            local v={}
+            for i=1,6 do
+                local a=tonumber(f[i+3])
+                if not a or not (math.abs(a)<100000) then return end
+                v[i]=a
+            end
+            state.doors[f[3]]=v
         elseif f[1]=="scene" and f[3] and f[3]:match("^LS_[%w_]+$") and #f[3]<100 then
             local t=tonumber(f[4])
             if t and t>=0 and t<7200 then state.clocks[f[3]]={time=t,at=now} end
@@ -40,20 +129,27 @@ return function(api)
     end
     local function clock(player,key,now,active)
         if not api.valid(player) then return end
-        if not player:IsPlaying() and not next(state.changed) then return end
+        if not player:IsPlaying() and not next(state.changed) and not state.pendingScene then return end
         local seq=player.Sequence
         if not api.valid(seq) then seq=player:GetSequence() end
         if not api.valid(seq) then return end
         local id=seq:GetFName():ToString()
         if not id:match("^LS_[%w_]+$") or id:match("^LS_Inactive") then return end
         local playing=player:IsPlaying()
+        if active and state.pendingScene==id then
+            if not playing and not state.started[id] and not player:IsPaused() then
+                player:Play()
+                api.log("following host scene %s",id)
+            end
+            if player:IsPlaying() then state.started[id]=true;follow(id,now) end
+        end
         local rate=player:GetPlayRate()
         local token=player:GetFullName()
         local changed=state.changed[token]
         local slow=false
         if playing and active then
             if id=="LS_01_CamMoveFromBarn" or id=="LS_01_ReturnCamToPlayer" then
-                state.departing=now+1
+                state.departing=now+0.45
             end
             local q=player:GetCurrentTime()
             local t=q.Time.FrameNumber.Value*q.Rate.Denominator/q.Rate.Numerator
@@ -73,14 +169,53 @@ return function(api)
     end
     function S.tick(now,key,host,pawn,target,active)
         local hide=false
+        if now>=state.due then
+            state.pendingScene=nil
+            for id,other in pairs(state.clocks) do
+                if now-other.at>1 then
+                    state.clocks[id],state.started[id]=nil,nil
+                elseif active and not host and (id=="LS_HomeTutEnd" and key=="TutHome"
+                    or id=="LS_EmileMeet" or id=="LS_Market_EmileStandInteraction") then
+                    state.pendingScene=id
+                end
+            end
+            if state.lock and now>state.lock.untilTime then pcall(release,true) end
+            if state.mask and (not active or host or key~="TutHome") then pcall(gate,false) end
+            if active and key=="TutHome" and api.controller then
+                state.refresh=now>=(state.nextRefresh or 0)
+                if state.refresh then state.nextRefresh=now+2 end
+                local ok,err=pcall(garage,host)
+                if not ok and not state.garageError then state.garageError=true;api.log("garage: %s",tostring(err)) end
+            end
+        end
         if active and key=="TutHome" and not pawn then return true end
         if active and key=="TutHome" then
             local p=pawn:K2_GetActorLocation()
             local here=locked(p.X,p.Y,p.Z)
             local there=not target or locked(target.x,target.y,target.z)
-            hide=here or there
+            -- Keep the proxy out of the return camera and off the shared spawn mark.
+            local overlap=target and (target.x-p.X)^2+(target.y-p.Y)^2+(target.z-p.Z)^2<85^2
+            if here or there or now<(state.departing or 0) then state.revealed=false end
+            local camera=state.clocks.LS_01_ReturnCamToPlayer or state.clocks.LS_01_CamMoveFromBarn
+            if camera and now-camera.at<0.55 then state.revealed=false
+            elseif not here and not there and not overlap and now>=(state.departing or 0) then state.revealed=true end
+            hide=not state.revealed
+            if api.controller and now>=state.due then
+                local byChuck=(p.X+17922.8)^2+(p.Y+10545.4)^2+(p.Z-7398.6)^2<350^2
+                if state.pendingScene=="LS_HomeTutEnd" then
+                    state.ending=true
+                    -- Some maps only construct the player when the local NPC is used.
+                    if byChuck and not state.started.LS_HomeTutEnd and not state.talked then
+                        state.talked=true
+                        pcall(interact)
+                    end
+                end
+                local ok,err=pcall(gate,not host and ((here and p.Z>7200) or
+                    (byChuck and (not state.ending or state.pendingScene=="LS_HomeTutEnd"))))
+                if not ok and not state.gateError then state.gateError=true;api.log("interaction gate: %s",tostring(err)) end
+            end
             if not host and here and p.Z>7200 and now<(state.exitUntil or 0) and target and (not there or state.camera)
-                and now-target.t<1 and now>=(state.departing or 0) and now>=state.retry and state.attempts<6 then
+                and now-target.t<1 and now>=(state.departing or 0) and now>=state.retry and state.attempts<12 then
                 state.retry=now+2
                 state.attempts=state.attempts+1
                 local _,result=pcall(interact)

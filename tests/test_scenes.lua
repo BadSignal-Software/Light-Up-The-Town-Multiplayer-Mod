@@ -26,6 +26,8 @@ assert(s.tick(1,k,true,barn,target,true) and press==0)
 s.receive(msg,false,k,k,1)
 assert(s.tick(1,k,false,barn,target,true) and press==1)
 assert(s.tick(1.3,k,false,barn,target,true) and press==1)
+assert(s.tick(1.45,k,false,out,target,true))
+target.x=target.x+110
 assert(not s.tick(1.5,k,false,out,target,true) and press==1)
 s.receive({"scene",k,"LS_01b_BarnScene","1"},false,k,k,2)
 s.tick(2,k,false,out,target,true)
@@ -43,3 +45,18 @@ assert(s.tick(6,k,false,barn,target,true) and press==2)
 target.t=9
 assert(s.tick(9,k,false,barn,target,true) and press==2)
 print("scene checks passed")
+
+local plays,locks=0,0
+local pc={GetFullName=function() return "local" end,K2_GetPawn=function() return nil end,
+    SetIgnoreMoveInput=function(_,v) locks=locks+(v and 1 or -1) end}
+pl.Sequence.GetFName=function() return {ToString=function() return "LS_EmileMeet" end} end
+function pl:IsPlaying() return plays>0 end
+function pl:IsPaused() return false end
+function pl:Play() plays=plays+1 end
+s=make({controller=function() return pc end,send=function() end,log=print,valid=function(x) return x~=nil end})
+s.receive({"scene","Market","LS_EmileMeet","1"},false,"Market","Market",10)
+s.tick(10,"Market",false,out,target,true)
+s.tick(10.4,"Market",false,out,target,true)
+assert(plays==1 and locks==1)
+s.tick(12,"Market",false,out,target,true)
+assert(locks==0)

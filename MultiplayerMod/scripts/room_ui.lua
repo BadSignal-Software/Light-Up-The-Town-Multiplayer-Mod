@@ -2,7 +2,7 @@
 return function(R,log)
     local N=require("native_rooms")()
     local menu,button,panel,toast,toastHost,toastMsg,screen
-    local source
+    local source,removing
     local clicks,labels={},{}
     local revision,scanAt,clicked=-1,0,0
     local ink="302642"
@@ -140,7 +140,18 @@ return function(R,log)
         local bg=box(c,hex,7,3,20)
         frame:SetContent(bg)
         bg:SetVerticalAlignment(2)
-        bg:SetContent(text(c,title,20,ink))
+        if title=="@bin" then
+            local icon=new(c,"VerticalBox")
+            add(icon,size(c,box(c,ink,0,0,2),9,3),0,0,2)
+            add(icon,size(c,box(c,ink,0,0,2),23,3),0,0,2)
+            local body=box(c,ink,3,2,4)
+            local bars=new(c,"HorizontalBox")
+            for i=1,3 do add(bars,size(c,box(c,cream,0,0,1),2,11),1,0) end
+            body:SetContent(bars)
+            add(icon,body,0,2,2)
+            icon:SetVisibility(3)
+            bg:SetContent(icon)
+        else bg:SetContent(text(c,title,20,ink)) end
         bg:SetVisibility(0)
         clicks[#clicks+1]={id=path(bg),run=fn,base=hex}
         return size(c,frame,width,52)
@@ -237,11 +248,30 @@ return function(R,log)
             for _,slot in ipairs(slots or {}) do
                 local title=slot.key=="-" and "Start fresh" or
                     (os.date("%d %b  %H:%M",slot.used).."   "..slot.minutes.." min")
-                big("Slot "..slot.index.."     "..title,mint,function()
+                local function selectSave()
                     R.slot=slot.index;R.choice=slot.key;change("start")
-                end)
+                end
+                local label="Slot "..slot.index.."     "..title
+                if slot.key=="-" then big(label,mint,selectSave)
+                else
+                    local row=new(c,"HorizontalBox")
+                    add(row,action(c,label,mint,selectSave,407),3,0)
+                    add(row,action(c,"@bin",coral,function()
+                        removing=slot;change("remove")
+                    end,55),3,0)
+                    add(col,row,0,5,2)
+                end
             end
             big("Back",lilac,function() change("host") end)
+        elseif R.phase=="idle" and screen=="remove" and removing then
+            line("Delete multiplayer slot "..removing.index.."?",26)
+            line("This removes your local copy only.",17)
+            line("Your solo saves stay untouched.",17)
+            pair("Cancel","Delete",function() change("saves") end,function()
+                R.deleteSlot(removing)
+                removing=nil
+                change("saves")
+            end,mint,coral)
         elseif R.phase=="idle" and screen=="start" then
             line("Create room",32)
             line("Slot "..R.slot.."     "..R.visibility,20)
