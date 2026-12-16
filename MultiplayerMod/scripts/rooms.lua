@@ -64,17 +64,21 @@ return function(base, log, gameplayReady, direct)
         return entries
     end
     local pending,active,joined,sequence
-    local function request(action,world,exit)
+    local function request(action,world,exit,index)
         sequence=(sequence or 0)+1
         local nonce=os.time()..tostring(math.floor(os.clock()*1000))..sequence
         local f=io.open(root.."room.pending","wb")
         if not f then return false end
-        f:write(os.time()," ",nonce," ",action," ",world," ",R.role=="host" and R.slot or 0)
+        f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0)
         f:close()
         os.remove(root.."room.request")
         if not os.rename(root.."room.pending",root.."room.request") then return false end
         pending={nonce=nonce,world=world,action=action,exit=exit,time=os.time()}
         return true
+    end
+    function R.deleteSlot(slot)
+        if pending or active or R.phase~="idle" or slot.key=="-" then return end
+        if not request("delete",slot.key,nil,slot.index) then R.notify("Cannot contact Save Manager") end
     end
     function R.leave(cmd)
         if pending then R.notify("Waiting for Save Manager");return end
@@ -90,12 +94,16 @@ return function(base, log, gameplayReady, direct)
             local p=pending
             if line==p.nonce.." ok" then
                 pending=nil
-                if p.exit then
+                if p.action=="delete" then
+                    R.slot,R.choice=nil,nil
+                    R.revision=R.revision+1
+                    R.notify("Multiplayer save removed")
+                elseif p.exit then
                     if R.phase~="idle" and R.command(p.exit) then joined=nil end
                 elseif world==p.world then active=world end
             elseif line==p.nonce.." failed" or now-p.time>10 then
                 pending=nil
-                if not p.exit then R.command("EXIT") end
+                if not p.exit and p.action~="delete" then R.command("EXIT") end
                 R.notify("Save unavailable. Check Save Manager.")
             end
         end
