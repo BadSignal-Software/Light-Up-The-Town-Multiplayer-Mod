@@ -1,16 +1,19 @@
 local make=dofile("MultiplayerMod/scripts/scenes.lua")
-local sent,press,rate,frame={},0,1,120
-local input={}
-function input:InjectInputVectorForAction(action,v) assert(action=="interact" and v.X==1); press=press+1 end
-function FindFirstOf() return input end
+local sent,exits,rate,frame={},0,1,120
+local level={}
+function level:Interactable_DoneInBarn() exits=exits+1 end
+local ready=true
+function FindFirstOf(name)
+    if name=="Tutorial_Home_C" and ready then return level end
+end
 function StaticFindObject() return "interact" end
-local pl={Sequence={GetFName=function() return {ToString=function() return "LS_01b_BarnScene" end} end}}
+local pl={Sequence={GetFName=function() return {ToString=function() return "LS_TestScene" end} end}}
 function pl:IsPlaying() return true end
 function pl:GetFullName() return "test" end
 function pl:GetPlayRate() return rate end
 function pl:SetPlayRate(v) rate=v end
 function pl:GetCurrentTime() return {Time={FrameNumber={Value=frame}},Rate={Numerator=30,Denominator=1}} end
-function FindAllOf() return {pl} end
+function FindAllOf(name) if name=="LevelSequencePlayer" then return {pl} end end
 local s=make({send=function(v) sent[v]=true end,log=print,valid=function(x) return x~=nil end})
 local function pawn(x,y,z) return {K2_GetActorLocation=function() return {X=x,Y=y,Z=z} end} end
 local barn=pawn(-20873.9,-10669.3,7297.3)
@@ -22,28 +25,28 @@ assert(sent["CAMP2\tbarn\tTutHome\toutside"])
 s.reset()
 local msg={"barn",k,"outside"}
 s.receive(msg,true,k,k,1)
-assert(s.tick(1,k,true,barn,target,true) and press==0)
+assert(s.tick(1,k,true,barn,target,true) and exits==0)
 s.receive(msg,false,k,k,1)
-assert(s.tick(1,k,false,barn,target,true) and press==1)
-assert(s.tick(1.3,k,false,barn,target,true) and press==1)
+assert(s.tick(1,k,false,barn,target,true) and exits==1)
+assert(s.tick(1.3,k,false,barn,target,true) and exits==1)
 assert(s.tick(1.45,k,false,out,target,true))
 target.x=target.x+110
-assert(not s.tick(1.5,k,false,out,target,true) and press==1)
-s.receive({"scene",k,"LS_01b_BarnScene","1"},false,k,k,2)
+assert(not s.tick(1.5,k,false,out,target,true) and exits==1)
+s.receive({"scene",k,"LS_TestScene","1"},false,k,k,2)
 s.tick(2,k,false,out,target,true)
 assert(rate==0.5)
 s.tick(3,k,false,out,target,true)
 assert(rate==1)
 s.reset()
 target.t=4
-assert(s.tick(4,k,false,barn,target,true) and press==1)
+assert(s.tick(4,k,false,barn,target,true) and exits==1)
 assert(not s.tick(5,"Suburb01",false,barn,target,true))
 s.reset()
 target.x,target.y,target.z,target.t=-20873.9,-10669.3,7297.3,6
 s.receive({"barn",k,"leaving"},false,k,k,6)
-assert(s.tick(6,k,false,barn,target,true) and press==2)
+assert(s.tick(6,k,false,barn,target,true) and exits==2)
 target.t=9
-assert(s.tick(9,k,false,barn,target,true) and press==2)
+assert(s.tick(9,k,false,barn,target,true) and exits==2)
 print("scene checks passed")
 
 local plays,locks=0,0
@@ -61,22 +64,37 @@ assert(plays==1 and locks==1)
 s.tick(12,"Market",false,out,target,true)
 assert(locks==0)
 
-local request
-local old=io.open
-io.open=function(path)
-    if path=="room.live" then return {read=function() return "abc\tplay\tworld" end,close=function() end} end
-    assert(path=="room.barn")
-    return {write=function(_,a,b) request=a..b end,close=function() end}
-end
-s=make({base="",send=function() end,log=print,valid=function(x) return x~=nil end})
-for _,t in ipairs({20,22}) do
+-- Model the failed session: a guest with no selected NPC
+-- receives repeated departure packets while their pawn stays at the mark.
+local current="LS_01b_BarnScene"
+pl.Sequence.GetFName=function() return {ToString=function() return current end} end
+function pl:IsPlaying() return true end
+s.reset()
+local function update(t)
     target.t=t
     s.receive({"barn",k,"leaving"},false,k,k,t)
     s.tick(t,k,false,barn,target,true)
-    if t==20 then assert(not request) end
 end
-assert(request=="abc\tbarn")
-io.open=old
+update(20)
+assert(exits==2)
+ready=false
+current="LS_Unrelated"
+update(21)
+assert(exits==2)
+ready=true
+for i=1,131 do update(21+i*0.25) end
+assert(exits==3)
+s.reset()
+current="LS_01_CamMoveFromBarn"
+update(60)
+update(61)
+assert(exits==3)
+s.reset()
+current="LS_Unrelated"
+target.t=62
+s.receive({"barn",k,"leaving"},false,k,k,62)
+s.tick(64,k,false,barn,target,true)
+assert(exits==3)
 
 local door=pawn(10,20,30)
 function door:GetFullName() return "garage" end
