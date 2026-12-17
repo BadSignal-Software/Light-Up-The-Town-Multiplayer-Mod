@@ -5,6 +5,7 @@ package.preload.native_rooms=assert(loadfile(scripts.."native_rooms.lua"))
 local rooms = assert(loadfile(scripts.."rooms.lua"))()
 local ui = assert(loadfile(scripts.."room_ui.lua"))()
 assert(loadfile(scripts.."main.lua"))
+local savedKey,unavailable
 local files, now, launches, loaded, direct = {}, 1000, 0, false, false
 os.time=function() return now end
 os.execute=function(cmd)
@@ -16,7 +17,8 @@ os.rename=function(a,b) files[b]=files[a];files[a]=nil;return true end
 os.remove=function(a) files[a]=nil end
 io.open=function(p,mode)
     if p:match("room.catalog$") then
-        local lines={tostring(now),"-\t0\t0","-\t0\t0","-\t0\t0"}
+        if unavailable then return nil end
+        local lines={tostring(now),(savedKey or "-").."\t0\t0","-\t0\t0","-\t0\t0"}
         return {read=function() return table.remove(lines,1) end,close=function() end}
     end
     if mode=="rb" and not files[p] then return nil end
@@ -77,6 +79,7 @@ local function widget()
     function w:GetVisibility() return 0 end
     function w:IsActivated() return true end
     function w:IsHovered()
+        if hover=="@bin" and self.child and not self.child.caption then return true end
         return hover~=nil and self.child and (self.child.caption==hover or (self.child.child and self.child.child.caption==hover))
     end
     function w:RemoveFromParent() widgets[id]=nil end
@@ -98,7 +101,7 @@ os.clock=function() return clock end
 LoopAsync=function(_,f) loop=f end
 ExecuteInGameThread=function(f) f() end
 RegisterKeyBind=function(k,f) keys[k]=f end
-local loadingTick=ui(r,function(fmt,msg) error(fmt:format(msg)) end)
+local loadingTick=ui(r,function(fmt,msg) if fmt=="rooms: %s" then error(msg) end end)
 local function step(s)
     clock=clock+1
     if s then hover=s;keys[1]() end
@@ -110,7 +113,38 @@ step("multiplayer")
 step("Host game")
 step("Show nametags   on")
 assert(not r.tags)
+unavailable=true
 step("Choose save")
+unavailable=false
+savedKey=string.rep("b",32)
+step()
+step("@bin")
+step("Cancel")
+assert(not files[root.."room.request"] or not files[root.."room.request"]:match("delete"))
+step("@bin")
+step("Delete")
+assert(r.deleting)
+local deletion=files[root.."room.request"]
+assert(deletion:match(" delete "..savedKey.." 1$"))
+step("Slot 2     Start fresh")
+savedKey=nil
+files[root.."room.reply"]=deletion:match("^%d+ (%d+)").." ok"
+step()
+assert(not r.deleting)
+step("Slot 1     Start fresh")
+step("Back")
+local warmed=n
+for i=1,40 do
+    step("Slot 1     Start fresh")
+    step("Back")
+end
+assert(n==warmed,"save navigation rebuilt widgets")
+step("Slot 1     Start fresh")
+savedKey=string.rep("c",32)
+step("Create room")
+assert(r.phase=="idle","stale selection started a game")
+savedKey=nil
+step("Back")
 step("Slot 1     Start fresh")
 step("Create room")
 assert(launches==2 and r.phase=="connecting")

@@ -127,15 +127,21 @@ return function(R,log)
         s:SetContent(w)
         return s
     end
+    -- Retain the panel under its owning menu. Only paths and strings
+    -- survive a redraw, never Lua wrappers for Unreal objects.
+    local rows,column,values={},nil,{}
+    local lastPage,waiting,confirmTicket,confirmCode
     local function clear()
-        remove(panel)
-        panel,screen=nil,nil
+        local shade=resolve(panel)
+        if shade then shade:SetVisibility(1) end
+        screen,removing,lastPage,waiting=nil,nil,nil,nil
         clicks,labels={},{}
     end
     local function change(page)
         screen,revision=page,-1
+        confirmTicket,confirmCode=R.ticket,R.code
     end
-    local function action(c,title,hex,fn,width)
+    local function action(c,title,hex,width)
         local frame=box(c,"FFFFFF",4,4,25)
         local bg=box(c,hex,7,3,20)
         frame:SetContent(bg)
@@ -153,12 +159,11 @@ return function(R,log)
             bg:SetContent(icon)
         else bg:SetContent(text(c,title,20,ink)) end
         bg:SetVisibility(0)
-        clicks[#clicks+1]={id=path(bg),run=fn,base=hex}
-        return size(c,frame,width,52)
+        return size(c,frame,width,52),{id=path(bg),caption=title~="@bin" and path(bg:GetContent()) or nil,title=title,base=hex}
     end
     local function label(k,value)
         local w=resolve(labels[k])
-        if w then w:SetText(FText(value)) end
+        if w and values[k]~=value then w:SetText(FText(value));values[k]=value end
     end
     local function input(k)
         local w=resolve(labels[k])
@@ -166,11 +171,7 @@ return function(R,log)
         local value=w:GetText()
         return type(value)=="string" and value or value:ToString()
     end
-    local function draw(c)
-        local page=screen
-        clear()
-        screen=page
-        revision=R.revision
+    local function build(c)
         local shade=box(c,"160F29",0,0,nil,0.74)
         local center=new(c,"Overlay")
         shade:SetContent(center)
@@ -186,26 +187,84 @@ return function(R,log)
         local slot=center:AddChild(fit)
         slot:SetHorizontalAlignment(2)
         slot:SetVerticalAlignment(2)
+        attach(c,shade,"panel")
+        panel,column,rows=path(shade),path(col),{}
+        return shade,col
+    end
+    local function draw(c)
+        if (screen=="kick" or screen=="ban" or screen=="end" or screen=="manual" or screen=="leave")
+            and (confirmTicket~=R.ticket or confirmCode~=R.code) then change("home") end
+        local shade,col=resolve(panel),resolve(column)
+        if not shade or not col then shade,col=build(c);lastPage=nil end
+        waiting=false
+        clicks,labels,values={},{},{}
+        local pauseMenu=c.pause
+        local index=0
+        -- A row can switch between text, a pair and a single button.
+        -- Reuse its existing children instead of rebuilding the widget tree.
+        local function row(kind,make)
+            index=index+1
+            local r=rows[index]
+            if not r then
+                local parent=new(c,"VerticalBox")
+                add(col,parent,0,5,2)
+                r={parent=path(parent)}
+                rows[index]=r
+            end
+            local parent=resolve(r.parent)
+            if r.active and r.active~=kind then resolve(r[r.active].root):SetVisibility(1) end
+            if not r[kind] then
+                local root,entry=make()
+                add(parent,root,0,0,2)
+                entry.root=path(root)
+                r[kind]=entry
+            end
+            if r.active~=kind then
+                resolve(r[kind].root):SetVisibility(kind:sub(1,4)=="text" and 3 or 0)
+                r.active=kind
+            end
+            parent:SetVisibility(4)
+            return r[kind]
+        end
         local function line(s,n,k,hex)
-            local w=text(c,s,n,hex)
-            add(col,w,0,5,2)
-            if k then labels[k]=path(w) end
+            local e=row("text"..n..(hex or ink),function() return text(c,s,n,hex),{title=s} end)
+            if e.title~=s then resolve(e.root):SetText(FText(s));e.title=s end
+            if k then labels[k]=e.root end
+        end
+        local function bind(e,title,fill,fn)
+            if e.caption and title~=e.title then
+                resolve(e.caption):SetText(FText(title))
+                e.title=title
+            end
+            if e.base~=fill or e.over then resolve(e.id):SetBrushColor(color(fill)) end
+            e.base,e.over=fill,false
+            clicks[#clicks+1]={id=e.id,run=fn,base=fill,entry=e,over=false}
         end
         local function big(s,fill,fn)
-            add(col,action(c,s,fill,fn,474),0,5,2)
+            local e=row("big",function() return action(c,s,fill,474) end)
+            bind(e,s,fill,fn)
         end
-        local function pair(a,b,fa,fb,x,y)
-            local row=new(c,"HorizontalBox")
-            add(row,action(c,a,x or lilac,fa,230),6,0)
-            add(row,action(c,b,y or mint,fb,230),6,0)
-            add(col,row,0,5,2)
+        local function pair(a,b,fa,fb,x,y,bin)
+            x,y=x or lilac,y or mint
+            local e=row(bin and "slot" or "pair",function()
+                local h=new(c,"HorizontalBox")
+                local left,l=action(c,a,x,bin and 407 or 230)
+                local right,r=action(c,b,y,bin and 55 or 230)
+                add(h,left,bin and 3 or 6,0)
+                add(h,right,bin and 3 or 6,0)
+                return h,{left=l,right=r}
+            end)
+            bind(e.left,a,x,fa)
+            bind(e.right,b,y,fb)
         end
         local function field(k,value,hint)
-            local edit=new(c,"EditableTextBox")
-            edit:SetText(FText(value))
-            edit:SetHintText(FText(hint))
-            labels[k]=path(edit)
-            add(col,size(c,edit,470,48),0,8,2)
+            local e=row("field",function()
+                local edit=new(c,"EditableTextBox")
+                edit:SetHintText(FText(hint))
+                return size(c,edit,470,48),{edit=path(edit)}
+            end)
+            if lastPage~=screen then resolve(e.edit):SetText(FText(value)) end
+            labels[k]=e.edit
         end
         local function back() change("home") end
         local function cmd(s) return function() R.command(s) end end
@@ -243,8 +302,13 @@ return function(R,log)
         elseif R.phase=="idle" and screen=="saves" then
             line("Multiplayer saves",31)
             line("Separate from your solo games",17)
-            local slots=R.catalog()
-            if not slots then line("Waiting for Save Manager. Try again.",16) end
+            local slots
+            if R.deleting then
+                line("Removing save...",16)
+            else
+                slots=R.catalog()
+                if not slots then waiting=true;line("Waiting for Save Manager...",16) end
+            end
             for _,slot in ipairs(slots or {}) do
                 local title=slot.key=="-" and "Start fresh" or
                     (os.date("%d %b  %H:%M",slot.used).."   "..slot.minutes.." min")
@@ -254,12 +318,9 @@ return function(R,log)
                 local label="Slot "..slot.index.."     "..title
                 if slot.key=="-" then big(label,mint,selectSave)
                 else
-                    local row=new(c,"HorizontalBox")
-                    add(row,action(c,label,mint,selectSave,407),3,0)
-                    add(row,action(c,"@bin",coral,function()
+                    pair(label,"@bin",selectSave,function()
                         removing=slot;change("remove")
-                    end,55),3,0)
-                    add(col,row,0,5,2)
+                    end,mint,coral,true)
                 end
             end
             big("Back",lilac,function() change("host") end)
@@ -329,8 +390,10 @@ return function(R,log)
                 line(close and "End the room for everyone?" or
                     (host and R.phase=="playing" and "Your friend will become host." or "Leave this room?"),18)
                 pair("Back","Save and leave",back,function()
-                    if c.pause then
-                        local ok,saved=pcall(N.save,c)
+                    if pauseMenu then
+                        local live=find("Widget_Pause_C")
+                        if not live or live.id~=menu then return end
+                        local ok,saved=pcall(N.save,live)
                         if not ok or not saved then
                             R.exitAction=close and "DISBAND" or "EXIT"
                             change("manual")
@@ -354,12 +417,15 @@ return function(R,log)
             end
         end
         big("Close", "E8DFD3",clear)
-        attach(c,shade,"panel")
-        panel=path(shade)
+        for i=index+1,#rows do resolve(rows[i].parent):SetVisibility(1) end
+        shade:SetVisibility(0)
+        revision=R.revision
+        if screen~=lastPage then log("multiplayer page %s (%s)",screen,R.phase) end
+        lastPage=screen
     end
     local function refresh(c)
         if not screen then return end
-        if revision~=R.revision or not resolve(panel) then draw(c) end
+        if revision~=R.revision or not resolve(panel) or (waiting and R.catalog()) then draw(c) end
         local function player(who,host,ping)
             return (host and "Host   " or "Guest   ")..who..(ping~="-" and ("     "..ping.." ms") or "")
         end
@@ -412,6 +478,8 @@ return function(R,log)
         if R.onTitle and valid(c.host.button_new) then source=path(c.host.button_new) end
         if (c and c.id or nil)~=menu then
             clear()
+            remove(panel)
+            panel,column,rows=nil,nil,{}
             remove(button)
             menu,button=c and c.id or nil,nil
         end
@@ -455,6 +523,7 @@ return function(R,log)
             if w and (not source or visible(w)) and w:IsHovered() then change("home") end
             return
         end
+        if not resolve(panel) or revision~=R.revision or R.deleting then return end
         for _,e in ipairs(clicks) do
             local w=resolve(e.id)
             if w then
@@ -462,8 +531,7 @@ return function(R,log)
                 if over and click then e.run();return end
                 if over~=e.over then
                     w:SetBrushColor(color(over and "FFF7CF" or e.base))
-                    pcall(function() w:SetRenderScale({X=over and 1.035 or 1,Y=over and 1.035 or 1}) end)
-                    e.over=over
+                    e.over,e.entry.over=over,over
                 end
             end
         end
@@ -482,7 +550,7 @@ return function(R,log)
             safe(function()
                 local fn=queuedKey
                 queuedKey=nil
-                if fn and not loading then safe(fn) end
+                if fn and not loading and menu and resolve(menu) then safe(fn) end
                 if os.clock()>=scanAt or revision<0 and screen then
                     scanAt=os.clock()+0.4
                     render()
