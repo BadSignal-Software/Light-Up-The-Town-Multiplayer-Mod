@@ -44,15 +44,16 @@ local world=string.rep("a",32)
 local id=assert(files[dir.."room.live"]:match("^(.-)\tmenu\n$"))
 assert(files[dir.."room.command"]==id.."\tjoin\tprivate\t000043\n")
 files[dir.."room.command"]=nil
-files[dir.."room.status"]="previous\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world
+files[dir.."room.status"]="previous\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world.."\tnew"
 r.poll()
 assert(r.phase=="connecting")
 loaded=true
 now=now+1
-files[dir.."room.status"]=id.."\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world
+files[dir.."room.status"]=id.."\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world.."\tnew"
 r.poll()
 local root=(os.getenv("LOCALAPPDATA") or "").."/LightUpTheTown/Saved/SaveGames/LUTTSlots/"
 assert(files[dir.."room.live"]==id.."\tmenu\n")
+assert(files[root.."room.request"]:match(" restore "..world.." 0\tnew$"))
 files[root.."room.reply"]=assert(files[root.."room.request"]:match("^%d+ (%d+)")).." ok"
 r.poll()
 now=now+1;r.poll()
@@ -176,7 +177,7 @@ assert(files[dir.."room.command"]==new.."\tCOPY\tabcd\n", tostring(files[dir.."r
 keys[27]()
 
 step()
-files[dir.."room.status"]=new.."\tloading\thost\t123456\tBean 2\tOtter\t7\t-\t4\tloading\tabcd\tprivate\t"..world
+files[dir.."room.status"]=new.."\tloading\thost\t123456\tBean 2\tOtter\t7\t-\t4\tloading\tabcd\tprivate\t"..world.."\tnew"
 step()
 assert(r.phase=="loading")
 local count=n
@@ -195,7 +196,7 @@ assert(queued==0 and n==count)
 clock=clock+2
 loop()
 assert(queued==1,"stopped ticks must not stall the helper")
-files[dir.."room.status"]=new.."\tready\thost\t123456\tBean 2\tOtter\t7\t-\t5\tready\tabcd\tprivate\t"..world
+files[dir.."room.status"]=new.."\tready\thost\t123456\tBean 2\tOtter\t7\t-\t5\tready\tabcd\tprivate\t"..world.."\tnew"
 loadingTick(clock)
 assert(r.phase=="ready")
 loop()
