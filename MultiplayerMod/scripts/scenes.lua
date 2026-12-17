@@ -51,7 +51,7 @@ return function(api)
         pc:SetIgnoreMoveInput(true)
         state.lock=lock
     end
-    local function garage(host)
+    local function garage(host,now)
         -- This build exposes AttachChildren but no callable GetComponentsByClass.
         local function walk(parent,visit,depth)
             if depth>12 or not api.valid(parent) then return end
@@ -71,19 +71,41 @@ return function(api)
                 walk(door.RootComponent,function(c)
                     if not api.valid(c) or not api.valid(c.AttachParent) or c.Mobility~=2 then return end
                     local token=prefix..c:GetFName():ToString()
+                    -- Only the sliding mesh moves. Audio component names vary by client.
+                    if token~=prefix.."StaticMesh" then return end
                     local p,r=c.RelativeLocation,c.RelativeRotation
+                    local v=state.doors[token]
+                    state.doors[token]=nil
+                    local last=state.height[token]
+                    local z=p.Z
+                    -- Detect a local animation before applying any arriving snapshot.
+                    -- Suppress old host echoes while the guest is moving the door.
+                    if last and math.abs(z-last)>0.15 then
+                        if host then
+                            v=nil
+                        else
+                            api.send(string.format("CAMP2\tgarage\tTutHome\t%s\t0\t0\t%.1f\t0\t0\t0",token,z))
+                            state.await[token]=now+1.5
+                        end
+                    end
+                    if v and not host and state.await[token] then
+                        if math.abs(v[3]-z)<0.15 or now>=state.await[token] then
+                            state.await[token]=nil
+                        else
+                            v=nil
+                        end
+                    end
+                    if v and math.abs(v[3]-z)>0.15 then
+                        c:K2_SetRelativeLocationAndRotation({X=p.X,Y=p.Y,Z=v[3]},
+                            {Pitch=r.Pitch,Yaw=r.Yaw,Roll=r.Roll},false,{},true)
+                        z=c.RelativeLocation.Z
+                    end
+                    state.height[token]=z
                     if host then
-                        local data=string.format("%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f",p.X,p.Y,p.Z,r.Pitch,r.Yaw,r.Roll)
+                        local data=string.format("%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f",p.X,p.Y,z,r.Pitch,r.Yaw,r.Roll)
                         if state.sent[token]~=data or state.refresh then
                             api.send("CAMP2\tgarage\tTutHome\t"..token.."\t"..data)
                             state.sent[token]=data
-                        end
-                    else
-                        local v=state.doors[token]
-                        if v and math.abs(v[1]-p.X)<1500 and math.abs(v[2]-p.Y)<1500 and math.abs(v[3]-p.Z)<1500 then
-                            c:K2_SetRelativeLocationAndRotation({X=v[1],Y=v[2],Z=v[3]},
-                                {Pitch=v[4],Yaw=v[5],Roll=v[6]},false,{},true)
-                            state.doors[token]=nil
                         end
                     end
                 end,1)
@@ -97,7 +119,7 @@ return function(api)
             state.due=0
             pcall(S.tick,os.clock(),"-",false,nil,nil,false)
         end
-        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},started={}}
+        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},height={},await={},started={}}
     end
     S.reset()
     -- Both traces hold the pawn at the origin during the intro, then at
@@ -122,7 +144,15 @@ return function(api)
     -- Tutorial_Home binds Dispatcher_InteractStart to this zero-argument
     -- level event. Calling it avoids the guest's view-dependent NPC selection.
     local function finishBarn(now)
-        local level=FindFirstOf("Tutorial_Home_C")
+        -- Prefer this world's live level script over the first matching object.
+        local level
+        if api.world then
+            pcall(function()
+                local a=api.world().PersistentLevel.LevelScriptActor
+                if api.valid(a) and a:GetFullName():find("Tutorial_Home_C ",1,true) then level=a end
+            end)
+        end
+        if not level then level=FindFirstOf("Tutorial_Home_C") end
         if not api.valid(level) then return "waiting for Tutorial_Home_C" end
         -- Commit before dispatch: a callback can change the map or throw after
         -- starting dialogue. Never replay it on subsequent host heartbeats.
@@ -133,20 +163,27 @@ return function(api)
     function S.receive(f,host,key,peer,now)
         if key=="-" or key~=peer or key~=f[2] then return end
         if f[1]=="barn" and key=="TutHome" and not host and (f[3]=="outside" or f[3]=="leaving") then
+            if not state.authorized then api.log("host authorized barn departure via %s",f[3]) end
             state.authorized=true
             state.exitUntil=now+1
             state.camera=f[3]=="leaving"
-        elseif f[1]=="garage" and not host and key=="TutHome" and f[3] and #f[3]<100 then
+        elseif f[1]=="garage" and key=="TutHome" and f[3] and #f[3]<64 and f[3]:match("^%-?%d+_%-?%d+_StaticMesh$") then
             local v={}
             for i=1,6 do
                 local a=tonumber(f[i+3])
                 if not a or not (math.abs(a)<100000) then return end
                 v[i]=a
             end
-            state.doors[f[3]]=v
+            if v[3]>=0 and v[3]<=275 then state.doors[f[3]]=v end
         elseif f[1]=="scene" and f[3] and f[3]:match("^LS_[%w_]+$") and #f[3]<100 then
             local t=tonumber(f[4])
-            if t and t>=0 and t<7200 then state.clocks[f[3]]={time=t,at=now} end
+            if t and t>=0 and t<7200 then
+                state.clocks[f[3]]={time=t,at=now}
+                if not host and key=="TutHome" and f[3]=="LS_01_CamMoveFromBarn" then
+                    if not state.authorized then api.log("host authorized barn departure via camera") end
+                    state.authorized,state.camera,state.exitUntil=true,true,now+1
+                end
+            end
         end
     end
     local function clock(player,key,now,active)
@@ -212,7 +249,7 @@ return function(api)
             if active and key=="TutHome" and api.controller then
                 state.refresh=now>=(state.nextRefresh or 0)
                 if state.refresh then state.nextRefresh=now+2 end
-                local ok,err=pcall(garage,host)
+                local ok,err=pcall(garage,host,now)
                 if not ok and not state.garageError then state.garageError=true;api.log("garage: %s",tostring(err)) end
             end
         end
@@ -263,21 +300,31 @@ return function(api)
         -- Sample the local camera first so a manual exit, overlapping
         -- intro or repeated packet cannot start the same sequence twice.
         if active and not host and key=="TutHome" and not state.barnCamera and state.authorized then
+            local pos=pawn:K2_GetActorLocation()
+            local waiting=pos.Z>7200 and locked(pos.X,pos.Y,pos.Z)
+                and now<(state.exitUntil or 0) and now>=(state.introUntil or 0)
+                and (state.camera or (target and now-target.t<1 and not locked(target.x,target.y,target.z)))
+            if waiting and state.mask then pcall(gate,false) end
+            -- A dispatched Blueprint event is not confirmation. If the player
+            -- is still stuck and no local camera started, use the same input
+            -- path as manual E once, with the guest mapping unmasked.
+            if waiting and state.attempt and now-state.attempt>=1.5 and not state.fallback and not state.mask then
+                state.fallback=true
+                local ok,result=pcall(interact)
+                api.log("barn interact fallback: %s",tostring(ok and result or "unavailable"))
+            end
             if state.dispatched then
-                if not state.warnedExit and now-state.dispatched>5 then
+                if waiting and not state.warnedExit and now-state.dispatched>5 then
                     state.warnedExit=true
                     api.log("barn departure camera not observed after event; manual E available")
                 end
-            elseif now<(state.exitUntil or 0) and now>=(state.introUntil or 0)
-                and target and now-target.t<1 and now>=state.retry then
-                local p=pawn:K2_GetActorLocation()
-                if p.Z>7200 and locked(p.X,p.Y,p.Z) and (state.camera or not locked(target.x,target.y,target.z)) then
-                    state.retry=now+0.5
-                    local ok,result=pcall(finishBarn,now)
-                    if result~=state.lastExit then
-                        state.lastExit=result
-                        api.log("barn exit %s: %s",ok and "status" or "error",tostring(result))
-                    end
+            elseif waiting and now>=state.retry then
+                state.attempt=state.attempt or now
+                state.retry=now+0.5
+                local ok,result=pcall(finishBarn,now)
+                if result~=state.lastExit then
+                    state.lastExit=result
+                    api.log("barn exit %s: %s",ok and "status" or "error",tostring(result))
                 end
             end
         end
