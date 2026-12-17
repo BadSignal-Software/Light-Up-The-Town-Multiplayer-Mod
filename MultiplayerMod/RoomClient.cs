@@ -23,7 +23,28 @@ public sealed class RoomClient
     string notice="-", ping="-", peerPing="-", lastStatus="";
     long serial, offset, nextPing, lastReply, nextStatus, retryAt, nextLive;
     int used, retries;
-    bool playing, loaded, launched;
+    bool playing, loaded, launched, staging, resumeLive;
+    string checkpoint="-";
+    long stageDeadline;
+
+    string HostCheckpoint()
+    {
+        string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                "LightUpTheTown","Saved","SaveGames","LUTTSlots");
+        string[] parts=Read(Path.Combine(dir,resumeLive?"room.export":"room.initial")).Split('\t');
+        long stamp;
+        if(parts.Length!=3 || parts[1]!=world || !long.TryParse(parts[0],out stamp) ||
+           Math.Abs((DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds-stamp)>(resumeLive?6:180) ||
+           parts[2].Length>16000) throw new IOException("No current checkpoint");
+        return parts[2];
+    }
+
+    void BeginPlay()
+    {
+        File.WriteAllText(Outbox,"",Utf8);
+        File.WriteAllText(Inbox,"HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n",Utf8);
+        offset=0; playing=true; staging=false; phase="playing"; retries=0; Notify("playing");
+    }
     string world="-", visibility="private";
     // Match the running Steam account to its locally cached profile name.
     // Never send account IDs or read the Steam account login name.
@@ -59,7 +80,7 @@ public sealed class RoomClient
     void Publish()
     {
         string s=String.Join("\t",instance,phase,role,code,name,peer,ping,peerPing,
-                             serial.ToString(),notice,ticket,visibility,launched?world:"-");
+                             serial.ToString(),notice,ticket,visibility,launched?world:"-",checkpoint);
         if(s==lastStatus && Now<nextStatus) return;
         try {
             File.WriteAllText(Status+".tmp",s+"\n",Utf8);
@@ -96,6 +117,7 @@ public sealed class RoomClient
             File.AppendAllText(Inbox,"BYE\n",Utf8);
             playing=false;
         }
+        staging=false; checkpoint="-";
         peer="-"; ticket="-"; peerPing="-";
     }
 
@@ -138,7 +160,7 @@ public sealed class RoomClient
 
     void Lost()
     {
-        bool wasPlaying=playing;
+        bool wasPlaying=playing || staging;
         Disconnect();
         if(role=="-" || role=="list" || wasPlaying || ++retries>3) {Finish("offline");return;}
         phase="retry"; retryAt=Now+retries*2000;
@@ -205,6 +227,7 @@ public sealed class RoomClient
                 {Finish("invalid");break;}
             world=f[1];break;
         case "PROMOTE":
+            if(staging && !loaded) {Finish("closed");break;}
             EndPlay();role="host";code=f[1];visibility=f[2];phase="solo";Notify("promoted");break;
         case "VIS": visibility=f[1];Notify("visibility");break;
         case "ROOM":
@@ -219,14 +242,29 @@ public sealed class RoomClient
         case "LOBBY":
             peer=f[1];ticket=f[2];phase="lobby";Notify("joined");break;
         case "PAIR":
-            launched=true;
+            resumeLive=launched;
+            launched=role=="host";
+            checkpoint="-";
             peer=f[1]; ticket=f[2]; phase="loading"; Notify("paired");break;
         case "START":
             if(f[1]!=ticket || phase!="ready") throw new IOException();
-            File.WriteAllText(Outbox,"",Utf8);
-            File.WriteAllText(Inbox,"HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n",Utf8);
-            offset=0; playing=true; phase="playing"; retries=0; Notify("playing");break;
+            staging=true;stageDeadline=Now+90000;
+            if(role=="host") {
+                try {Send("DATA\t"+ticket+"\tCAMP2\tcheckpoint\t"+HostCheckpoint());}
+                catch(IOException){Finish("checkpoint");}
+            }
+            break;
         case "DATA":
+            if(staging && f[1]==ticket) {
+                const string prefix="CAMP2\tcheckpoint\t";
+                if(role=="host" && f[2]=="CAMP2\tmounted") BeginPlay();
+                else if(role=="join" && !launched && f[2].StartsWith(prefix,StringComparison.Ordinal)
+                        && Regex.IsMatch(f[2].Substring(prefix.Length),@"\A[a-zA-Z0-9_,. |\-]{1,16000}\z")) {
+                    checkpoint=f[2].Substring(prefix.Length);
+                    launched=true;phase="loading";Notify("paired");
+                } else Finish("checkpoint");
+                break;
+            }
             if(playing && f[1]==ticket) {
                 // Preserve local ownership of session markers even on a custom relay.
                 foreach(string row in f[2].Split('\n')) {
@@ -297,7 +335,16 @@ public sealed class RoomClient
         if(Now>=nextPing) {
             Send("PING\t"+Now+"\t"+(ping=="-"?"0":ping)); nextPing=Now+3000;
         }
-        if(phase=="loading" && loaded) {
+        // The relay opens the transport first. Hold gameplay until the
+        // guest has loaded the host checkpoint and acknowledged it.
+        if(staging && Now>=stageDeadline) {Finish("checkpoint");return;}
+        if(staging && role=="join" && launched && loaded) {
+            try {Backup();} catch(Exception) {Finish("backup");return;}
+            Send("DATA\t"+ticket+"\tCAMP2\tmounted");
+            BeginPlay();
+        } else if(!staging && phase=="loading" && role=="join") {
+            Send("READY\t"+ticket);phase="ready";Notify("ready");
+        } else if(!staging && phase=="loading" && loaded) {
             try {Backup();}
             catch(Exception) {Finish("backup");return;}
             Send("READY\t"+ticket); phase="ready"; Notify("ready");

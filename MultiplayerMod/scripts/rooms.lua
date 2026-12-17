@@ -4,7 +4,7 @@ return function(base, log, gameplayReady, direct)
     local R={phase="idle",role="-",peer="-",code="-",ping="-",remotePing="-",ticket="-",
         name="Player",notice="",untilTime=0, revision=0}
     local messages={
-        steam="Open Steam and sign in to play", listed="Room list updated",
+        checkpoint="Checkpoint unavailable. Update both mods and retry.", steam="Open Steam and sign in to play", listed="Room list updated",
         promoted="You are now the host", visibility="Room visibility updated",
         banned="Room ban applied", idle="Ready to play", connecting="Connecting to the relay...", created="Room created",
         requested="Waiting for host approval", request="Someone wants to join",
@@ -71,7 +71,7 @@ return function(base, log, gameplayReady, direct)
         local nonce=os.time()..tostring(math.floor(os.clock()*1000))..sequence
         local f=io.open(root.."room.pending","wb")
         if not f then return false end
-        f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0)
+        f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0,action=="restore" and ("\t"..R.checkpoint) or "")
         f:close()
         os.remove(root.."room.request")
         if not os.rename(root.."room.pending",root.."room.request") then return false end
@@ -128,7 +128,8 @@ return function(base, log, gameplayReady, direct)
             if active and joined and not pending then request("flush",active,"EXIT") end
             active,joined=nil,nil
         elseif world~="-" and not active and not pending and R.phase~="retry" and R.phase~="connecting" then
-            if not request("open",world) then R.command("EXIT");R.notify("Update Save Manager") end
+            if R.role=="join" and (not R.checkpoint or R.checkpoint=="-") then R.command("EXIT");R.notify(messages.checkpoint);return end
+            if not request(R.role=="join" and "restore" or "open",world) then R.command("EXIT");R.notify("Update Save Manager") end
         end
     end
     local id,liveAt,seenAt,lastSerial,lastStatus,startedAt
@@ -196,7 +197,8 @@ return function(base, log, gameplayReady, direct)
         if status~="" and status~=lastStatus then
             local f={}
             for part in (status.."\t"):gmatch("(.-)\t") do f[#f+1]=part end
-            if #f==13 and f[1]==id then
+            if (#f==13 or #f==14) and f[1]==id then
+                R.checkpoint=f[14]
                 lastStatus=status
                 if R.name~=f[5] or R.role~=f[3] or R.visibility~=f[12] then R.revision=R.revision+1 end
                 R.name,R.visibility,R.world=f[5],f[12],f[13]

@@ -68,7 +68,12 @@ return function(api)
             if api.valid(door) then
                 local base=door:K2_GetActorLocation()
                 local prefix=string.format("%.0f_%.0f_",base.X,base.Y)
+                local prompts={}
                 walk(door.RootComponent,function(c)
+                    if c.GetClass and c:GetClass():GetFName():ToString()=="WidgetComponent" then
+                        prompts[#prompts+1]=c
+                        return
+                    end
                     if not api.valid(c) or not api.valid(c.AttachParent) or c.Mobility~=2 then return end
                     local token=prefix..c:GetFName():ToString()
                     -- Only the sliding mesh moves. Audio component names vary by client.
@@ -109,6 +114,21 @@ return function(api)
                         end
                     end
                 end,1)
+                local height=state.height[prefix.."StaticMesh"]
+                if height then
+                    -- Hide only this actor's floating interaction widget.
+                    -- Restore only components hidden here when the door closes.
+                    for _,widget in ipairs(prompts) do
+                        local id=widget:GetFullName()
+                        if height>270 and widget:IsVisible() then
+                            widget:SetVisibility(false,false)
+                            state.hidden[id]=true
+                        elseif height<5 and state.hidden[id] then
+                            widget:SetVisibility(true,false)
+                            state.hidden[id]=nil
+                        end
+                    end
+                end
             end
         end
     end
@@ -119,7 +139,7 @@ return function(api)
             state.due=0
             pcall(S.tick,os.clock(),"-",false,nil,nil,false)
         end
-        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},height={},await={},started={}}
+        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},height={},hidden={},await={},started={}}
     end
     S.reset()
     -- Both traces hold the pawn at the origin during the intro, then at
