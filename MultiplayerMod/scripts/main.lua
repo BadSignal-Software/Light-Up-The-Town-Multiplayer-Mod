@@ -2229,6 +2229,7 @@ function travel.tick()
         end
         travel.reset()
         travel.map = key
+        travel.worldSince=os.clock()
         log("local world %s", key)
         send("WORLD\t" .. key)
     end
@@ -2486,6 +2487,7 @@ on_tick = function()
     end
     local ok, err = pcall(function()
         travel.tick()
+        if travel.pollLoading then travel.pollLoading(now) end
         if tick % 3 == 0 then read_inbox() end
         for _ = 1, 20 do
             local line = table.remove(queue, 1)
@@ -2540,7 +2542,7 @@ end
 do
     local ok,reason=pcall(function()
         local rooms=require("rooms")(BASE,log,function()
-            if travel.map=="-" or campaign.location()=="-" then return false end
+            if travel.map=="-" or os.clock()-(travel.worldSince or 0)<2 or campaign.location()=="-" then return false end
             local mgr=getMgr()
             return mgr~=nil and mgr.DecorationsFullyLoaded~=false
         end,function() return connected end)
@@ -2555,7 +2557,7 @@ do
             if lib:ProjectWorldLocationToWidgetPosition(pc,{X=pos.X,Y=pos.Y,Z=pos.Z+95},screen,true)
                 and screen.X and screen.Y then return {X=screen.X,Y=screen.Y} end
         end
-        require("room_ui")(rooms,log)
+        travel.pollLoading=require("room_ui")(rooms,log)
     end)
     if not ok then log("Multiplayer menu unavailable: %s",tostring(reason)) end
 end
@@ -2563,4 +2565,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.14.0 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.0.26 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
