@@ -98,7 +98,7 @@ os.clock=function() return clock end
 LoopAsync=function(_,f) loop=f end
 ExecuteInGameThread=function(f) f() end
 RegisterKeyBind=function(k,f) keys[k]=f end
-ui(r,function(fmt,msg) error(fmt:format(msg)) end)
+local loadingTick=ui(r,function(fmt,msg) error(fmt:format(msg)) end)
 local function step(s)
     clock=clock+1
     if s then hover=s;keys[1]() end
@@ -149,3 +149,20 @@ local count=n
 keys[0x74]()
 step()
 assert(n==count,"created widgets during loading")
+
+local queued=0
+ExecuteInGameThread=function(f) queued=queued+1;f() end
+for i=1,20 do
+    clock=clock+0.1
+    loadingTick(clock)
+    loop()
+end
+assert(queued==0 and n==count)
+clock=clock+2
+loop()
+assert(queued==1,"stopped ticks must not stall the helper")
+files[dir.."room.status"]=new.."\tready\thost\t123456\tBean 2\tOtter\t7\t-\t5\tready\tabcd\tprivate\t"..world
+loadingTick(clock)
+assert(r.phase=="ready")
+loop()
+assert(queued==2,"menu timer should resume")
