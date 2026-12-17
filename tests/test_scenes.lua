@@ -179,3 +179,18 @@ deliver(guest,snapshots[3],false,32)
 guest.tick(32,k,false,out,target,true)
 assert(mesh.RelativeLocation.Z==0 and #requests==1)
 print("garage round trip passed")
+
+-- The actor owns the prompt as well as the sliding mesh.
+local prompt=node()
+function prompt:GetClass() return {GetFName=function() return {ToString=function() return "WidgetComponent" end} end} end
+function prompt:GetFullName() return "door.prompt" end
+local visible=true
+function prompt:IsVisible() return visible end
+function prompt:SetVisibility(value) visible=value end
+mesh.AttachChildren=node(prompt).AttachChildren
+mesh.RelativeLocation.Z=274.3
+host.tick(33,k,true,out,target,true)
+assert(not visible)
+mesh.RelativeLocation.Z=0
+host.tick(34,k,true,out,target,true)
+assert(visible)
