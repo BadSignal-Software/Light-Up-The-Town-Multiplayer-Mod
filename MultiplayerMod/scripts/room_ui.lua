@@ -476,10 +476,9 @@ return function(R,log)
     -- Serialize key handling with widget polling. Never queue a second
     -- game-thread callback while the previous render is still running.
     local queuedKey
-    LoopAsync(100,function()
-        if pending then return false end
-        pending=true
-        local ok=pcall(ExecuteInGameThread,function()
+    local nextLoadPoll,lastLoadTick,lastFallback=0,-10,-10
+    local function menuTick()
+        if not loading or os.clock()-lastLoadTick>1 then
             safe(function()
                 local fn=queuedKey
                 queuedKey=nil
@@ -493,9 +492,18 @@ return function(R,log)
                 focus(false)
                 safe(nametag)
             end)
-            pending=false
-        end)
-        if not ok then pending=false end
+        end
+        pending=false
+    end
+    LoopAsync(100,function()
+        if pending then return false end
+        if loading then
+            local now=os.clock()
+            if now-lastLoadTick<=1 or now-lastFallback<1 then return false end
+            lastFallback=now
+        end
+        pending=true
+        if not pcall(ExecuteInGameThread,menuTick) then pending=false end
         return false
     end)
     local function key(k,fn)
@@ -512,4 +520,17 @@ return function(R,log)
             if screen then clear() else change("home") end
         end
     end)
+    -- Once the decoration manager is ticking, service the loading handshake
+    -- there. Never build widgets from a ReceiveTick hook.
+    return function(now)
+        if not loading or pending then return end
+        lastLoadTick=now
+        if now<nextLoadPoll then return end
+        nextLoadPoll=now+0.4
+        safe(R.poll)
+        if R.phase~="loading" then
+            loading=false
+            scanAt=0
+        end
+    end
 end
