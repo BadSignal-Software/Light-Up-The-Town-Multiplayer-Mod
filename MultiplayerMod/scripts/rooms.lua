@@ -53,10 +53,12 @@ return function(base, log, gameplayReady, direct)
         local entries={}
         for i=1,3 do
             local world,used,min=(file:read("*l") or ""):match("^([a-f0-9%-]+)\t(%d+)\t(%d+)")
-            if world then entries[i]={key=world,used=tonumber(used),minutes=min,index=i} end
+            if world and (world=="-" or (#world==32 and world:match("^[a-f0-9]+$"))) and tonumber(used)<=253402300799 then
+                entries[i]={key=world,used=tonumber(used),minutes=min,index=i}
+            end
         end
         file:close()
-        if not time or math.abs(os.time()-time)>5 or #entries~=3 then return end
+        if not time or math.abs(os.time()-time)>5 or not entries[1] or not entries[2] or not entries[3] then return end
         table.sort(entries,function(a,b)
             if a.used==b.used then return a.index<b.index end
             return a.used>b.used
@@ -76,9 +78,20 @@ return function(base, log, gameplayReady, direct)
         pending={nonce=nonce,world=world,action=action,exit=exit,time=os.time()}
         return true
     end
+    local function currentSlot(index,key)
+        for _,s in ipairs(R.catalog() or {}) do
+            if s.index==index and s.key==key then return true end
+        end
+        R.notify("Save list changed. Choose again.")
+        R.revision=R.revision+1
+        return false
+    end
     function R.deleteSlot(slot)
         if pending or active or R.phase~="idle" or slot.key=="-" then return end
-        if not request("delete",slot.key,nil,slot.index) then R.notify("Cannot contact Save Manager") end
+        if not currentSlot(slot.index,slot.key) then return false end
+        if not request("delete",slot.key,nil,slot.index) then R.notify("Cannot contact Save Manager");return false end
+        R.deleting=true
+        return true
     end
     function R.leave(cmd)
         if pending then R.notify("Waiting for Save Manager");return end
@@ -95,6 +108,7 @@ return function(base, log, gameplayReady, direct)
             if line==p.nonce.." ok" then
                 pending=nil
                 if p.action=="delete" then
+                    R.deleting=nil
                     R.slot,R.choice=nil,nil
                     R.revision=R.revision+1
                     R.notify("Multiplayer save removed")
@@ -103,7 +117,10 @@ return function(base, log, gameplayReady, direct)
                 elseif world==p.world then active=world end
             elseif line==p.nonce.." failed" or now-p.time>10 then
                 pending=nil
-                if not p.exit and p.action~="delete" then R.command("EXIT") end
+                if p.action=="delete" then
+                    R.deleting=nil
+                    R.revision=R.revision+1
+                elseif not p.exit then R.command("EXIT") end
                 R.notify("Save unavailable. Check Save Manager.")
             end
         end
@@ -117,9 +134,10 @@ return function(base, log, gameplayReady, direct)
     local id,liveAt,seenAt,lastSerial,lastStatus,startedAt
     local function heartbeat(now)
         if now==liveAt then return end
-        local ok,loaded=pcall(gameplayReady)
+        local ok,loaded=true,false
+        if active then ok,loaded=pcall(gameplayReady) end
         if ok and loaded and active then joined=true end
-        if joined and R.onTitle and not loaded and not pending then R.leave("EXIT") end
+        if ok and joined and R.onTitle and not loaded and not pending then R.leave("EXIT") end
         if write("room.live",id.."\t"..(ok and loaded and active and ("play\t"..active) or "menu")) then liveAt=now end
     end
     local function launch()
@@ -149,6 +167,7 @@ return function(base, log, gameplayReady, direct)
         end
         if cmd=="host" or cmd=="join" then
             if pending or not R.catalog() then R.notify("Update Save Manager or wait a moment");return false end
+            if cmd=="host" and R.slot and R.slot~=0 and not currentSlot(R.slot,code) then return false end
             R.slot=R.slot or 0
         end
         R.start()
