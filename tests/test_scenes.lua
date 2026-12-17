@@ -96,6 +96,32 @@ s.receive({"barn",k,"leaving"},false,k,k,62)
 s.tick(64,k,false,barn,target,true)
 assert(exits==3)
 
+-- Host camera alone authorizes departure, even before a new position.
+local presses=0
+local input={InjectInputVectorForAction=function() presses=presses+1 end}
+function FindFirstOf(name)
+    if name=="EnhancedInputLocalPlayerSubsystem" then return input end
+end
+s=make({controller=function() return pc end,world=function()
+    level.GetFullName=function() return "Tutorial_Home_C map" end
+    return {PersistentLevel={LevelScriptActor=level}}
+end,send=function() end,log=print,valid=function(x) return x~=nil end})
+local function camera(t)
+    s.receive({"scene",k,"LS_01_CamMoveFromBarn","0.2"},false,k,k,t)
+    s.tick(t,k,false,barn,nil,true)
+end
+camera(65)
+assert(exits==4 and presses==0)
+camera(66.6)
+camera(68.6)
+assert(exits==4 and presses==1)
+s.reset()
+camera(70)
+current="LS_01_CamMoveFromBarn"
+camera(70.4)
+camera(72)
+assert(exits==5 and presses==1)
+
 local door=pawn(10,20,30)
 function door:GetFullName() return "garage" end
 local function node(child)
@@ -107,13 +133,49 @@ local mesh=node()
 door.RootComponent=node(node(mesh))
 mesh.AttachParent=door.RootComponent
 mesh.Mobility=2
-mesh.GetFName=function() return {ToString=function() return "Panel" end} end
+mesh.GetFName=function() return {ToString=function() return "StaticMesh" end} end
 mesh.RelativeLocation={X=0,Y=0,Z=0}
 mesh.RelativeRotation={Pitch=0,Yaw=0,Roll=0}
 local height
-function mesh:K2_SetRelativeLocationAndRotation(p) height=p.Z end
+function mesh:K2_SetRelativeLocationAndRotation(p) height=p.Z;self.RelativeLocation=p end
 function FindAllOf(name) if name=="BP_AnimObject_GarageDoor_C" then return {door} end end
 s=make({controller=function() return pc end,send=function() end,log=print,valid=function(x) return x~=nil end})
-s.receive({"garage",k,"10_20_Panel","0","0","150","0","0","0"},false,k,k,30)
+s.receive({"garage",k,"10_20_StaticMesh","0","0","150","0","0","0"},false,k,k,30)
 s.tick(30,k,false,out,target,true)
 assert(height==150)
+
+local function client()
+    local packets={}
+    return make({controller=function() return pc end,send=function(v) if v:match("^CAMP2\tgarage\t") then packets[#packets+1]=v end end,
+        log=print,valid=function(x) return x~=nil end}),packets
+end
+local guest,requests=client()
+local host,snapshots=client()
+local function deliver(to,packet,isHost,t)
+    local f={}
+    for part in packet:gmatch("[^\t]+") do f[#f+1]=part end
+    assert(table.remove(f,1)=="CAMP2")
+    to.receive(f,isHost,k,k,t)
+end
+mesh.RelativeLocation.Z=0
+host.tick(31,k,true,out,target,true)
+deliver(guest,snapshots[1],false,31)
+guest.tick(31,k,false,out,target,true)
+mesh.RelativeLocation.Z=274.3
+deliver(guest,snapshots[1],false,31.3)
+guest.tick(31.3,k,false,out,target,true)
+assert(#requests==1 and mesh.RelativeLocation.Z==274.3)
+mesh.RelativeLocation.Z=0
+deliver(host,requests[1],true,31.4)
+host.tick(31.4,k,true,out,target,true)
+assert(mesh.RelativeLocation.Z==274.3 and #snapshots==2)
+deliver(guest,snapshots[2],false,31.7)
+guest.tick(31.7,k,false,out,target,true)
+assert(#requests==1)
+mesh.RelativeLocation.Z=0
+host.tick(32,k,true,out,target,true)
+mesh.RelativeLocation.Z=274.3
+deliver(guest,snapshots[3],false,32)
+guest.tick(32,k,false,out,target,true)
+assert(mesh.RelativeLocation.Z==0 and #requests==1)
+print("garage round trip passed")
