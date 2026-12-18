@@ -80,7 +80,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-Work through these in order. Tick each item after testing it with a host and guest.
+We will work through these in order. Tick each item after testing it with a host and guest.
 
 - [ ] **1. Start game** — Make sure a guest who joined the lobby loads in when the host presses Start. Test fresh games, resumed saves and rejoining after a crash.
 - [ ] **2. Ghost rooms** — Remove disconnected hosts from the relay’s public list promptly. Restart the host’s game and check that the old room disappears without a two-minute wait.
