@@ -47,7 +47,7 @@ files[dir.."room.command"]=nil
 files[dir.."room.status"]="previous\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world.."\tnew"
 r.poll()
 assert(r.phase=="connecting")
-loaded=true
+loaded=false
 now=now+1
 files[dir.."room.status"]=id.."\tplaying\tjoin\t000043\tBean 2\tH\t5\t6\t1\tplaying\ttoken\tprivate\t"..world.."\tnew"
 r.poll()
@@ -56,6 +56,9 @@ assert(files[dir.."room.live"]==id.."\tmenu\n")
 assert(files[root.."room.request"]:match(" restore "..world.." 0\tnew$"))
 files[root.."room.reply"]=assert(files[root.."room.request"]:match("^%d+ (%d+)")).." ok"
 r.poll()
+now=now+1;r.poll()
+assert(files[dir.."room.live"]==id.."\topened\t"..world.."\n")
+loaded=true
 now=now+1;r.poll()
 assert(files[dir.."room.live"]==id.."\tplay\t"..world.."\n")
 assert(r.phase=="playing" and r.peer=="H" and r.ticket=="token" and r.remotePing=="6")
