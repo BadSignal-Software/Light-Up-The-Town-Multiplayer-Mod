@@ -139,7 +139,7 @@ return function(base, log, gameplayReady, direct)
         if active then ok,loaded=pcall(gameplayReady) end
         if ok and loaded and active then joined=true end
         if ok and joined and R.onTitle and not loaded and not pending then R.leave("EXIT") end
-        if write("room.live",id.."\t"..(ok and loaded and active and ("play\t"..active) or "menu")) then liveAt=now end
+        if write("room.live",id.."\t"..(active and ((ok and loaded and "play" or "opened").."\t"..active) or "menu")) then liveAt=now end
     end
     local function launch()
         local dir=base:gsub("/","\\"):gsub("\\$","")
