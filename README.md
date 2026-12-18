@@ -21,9 +21,9 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 Use our injector to easily install the mods, hassle free, no stupid file explorer being annoying.
 
-Get the injector: [Lutt Injector Download](https://github.com/BadSignal-Software/Lutt-Mod-Injector/releases/download/v4.1.5/LuttInjector-latest.exe)
+Get the injector: [Lutt Injector Download](https://github.com/BadSignal-Software/Lutt-Mod-Injector/releases/download/v4.1.5/LuttInjector-latest.exe) The injector will auto recieve updates, so you dont have to download new ones yourself!
 
-The injector is used to install mods and the dependancys, it may show a red warning, that is normal because we do not have a certificate from Microsoft.
+The injector is used to install mods and the dependencies, it may show a red warning, that is normal because we do not have a certificate from Microsoft.
 
 ---
 
