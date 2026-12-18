@@ -62,16 +62,20 @@ Use the same version of the mod on both PCs. The room feature requires a running
 - [x] **Cross-Map Catch-Up Sync:** Sync decorations placed on newly unlocked maps while another player is AFK or on a different map, so everything loads in properly once they travel to that area.
 - [x] **Shop & Purchased Items Sync:** Sync items bought by one player (such as different colored lights and clothing store items) to all other players in the session.
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
-### 🚧 Primary Feature Checklist (In Progress)
-- [ ] **Cutscene & Dialogue Sync:** Sync in-game cutscenes (e.g., walking into the antique store) and NPC interactions/voicelines (e.g., talking to Chuck on the tutorial house) for everyone.
-- [ ] **Improved Light Physics & Hand Sway:** Better physics for string lights, including dynamic movement/sway when holding lights in your hand.
-- [ ] **Extra Decoration Sync:** Full support for smaller details like tinsel and baubles.
-- [ ] **Better Save Management:** So multiplayer saves are seperate from normal saves
-- [ ] **Overall Multiplayer Experience:** Improve Clunky UI with bad buttons. Make usernames Steam Usernames only and add a custom username floating above people's head.
+### Multiplayer release checklist
 
-### 🔮 Future Quality-of-Life & Polish
-- [ ] Polish held neon and the shape of strands loaded after map travel
-- [ ] **Final Crash & Stability Pass:** Dedicated bug-fixing and optimization pass once all core features above are implemented.
+Work through these in order. Tick each item after testing it with a host and guest.
+
+- [ ] **1. Start game** — Make sure a guest who joined the lobby loads in when the host presses Start. Test fresh games, resumed saves and rejoining after a crash.
+- [ ] **2. Ghost rooms** — Remove disconnected hosts from the relay’s public list promptly. Restart the host’s game and check that the old room disappears without a two-minute wait.
+- [ ] **3. Movement and interactions** — Sync jump and landing animations, trampoline bounces, Bean’s NPC interactions and the sway of held and thrown lights.
+- [ ] **4. Multiplayer menus** — Space buttons further apart, clarify labels and make primary, secondary and destructive actions easy to tell apart.
+- [ ] **5. Menu transitions** — Hide mod buttons with the game’s own buttons as soon as multiplayer starts.
+- [ ] **6. Decoration coverage** — Test every item from both PCs, especially neon lights, ornaments and tinsel. Check held models, placement, removal and how strands look after map travel.
+- [ ] **7. Full playthrough** — Play together from the intro to the ending. Check Chuck’s dialogue, shop cutscenes, map unlocks and save recovery. Check Steam names and the nametag toggle. Verify solo saves stay separate.
+- [ ] **8. Bug fixes** — Prioritise crashes, lost progress and blocked gameplay, then retest fixes on both PCs.
+- [ ] **9. Debug cleanup** — Remove player-facing debug text and unnecessary logs. Keep multiplayer working when cleaning up the `luttnet_in.txt` and `luttnet_out.txt` transport files.
+- [ ] **10. In-game exploits** — Prevent unintended flying and freecam while preserving normal jumps, trampoline launches and cutscene cameras.
 
 ---
 
