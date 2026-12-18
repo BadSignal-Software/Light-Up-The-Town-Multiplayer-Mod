@@ -24,6 +24,7 @@ public sealed class RoomClient
     long serial, offset, nextPing, lastReply, nextStatus, retryAt, nextLive;
     int used, retries;
     bool playing, loaded, launched, staging, resumeLive;
+    bool fresh, opened, sentCheckpoint, mounted, peerMounted, transportReady;
     string checkpoint="-";
     long stageDeadline;
 
@@ -118,6 +119,7 @@ public sealed class RoomClient
             playing=false;
         }
         staging=false; checkpoint="-";
+        transportReady=sentCheckpoint=mounted=peerMounted=false;
         peer="-"; ticket="-"; peerPing="-";
     }
 
@@ -131,7 +133,7 @@ public sealed class RoomClient
     void Finish(string reason)
     {
         Disconnect();
-        world="-";visibility="private";launched=false;loaded=false;
+        world="-";visibility="private";launched=false;loaded=opened=fresh=false;
         phase="idle"; role="-"; code="-"; retryAt=0;
         Notify(reason);
     }
@@ -199,7 +201,8 @@ public sealed class RoomClient
             if(cmd=="host") {
                 if(f[2]!="public" && f[2]!="private") {Finish("invalid");return;}
                 visibility=f[2];
-                world=f[3]=="-"?Guid.NewGuid().ToString("N"):f[3];
+                fresh=f[3]=="-";
+                world=fresh?Guid.NewGuid().ToString("N"):f[3];
                 if(!Regex.IsMatch(world,"^[a-f0-9]{32}$")) {Finish("invalid");return;}
             } else if(!Regex.IsMatch(f[3],@"^[0-9]{6}$")) {Finish("invalid");return;}
             code=cmd=="host"?"-":f[3];role=cmd;
@@ -243,21 +246,20 @@ public sealed class RoomClient
             peer=f[1];ticket=f[2];phase="lobby";Notify("joined");break;
         case "PAIR":
             resumeLive=launched;
+            transportReady=sentCheckpoint=mounted=peerMounted=false;
+            stageDeadline=Now+120000;
             launched=role=="host";
             checkpoint="-";
             peer=f[1]; ticket=f[2]; phase="loading"; Notify("paired");break;
         case "START":
-            if(f[1]!=ticket || phase!="ready") throw new IOException();
-            staging=true;stageDeadline=Now+90000;
-            if(role=="host") {
-                try {Send("DATA\t"+ticket+"\tCAMP2\tcheckpoint\t"+HostCheckpoint());}
-                catch(IOException){Finish("checkpoint");}
-            }
+            if(f[1]!=ticket || !transportReady || staging) throw new IOException();
+            staging=true;
             break;
         case "DATA":
             if(staging && f[1]==ticket) {
                 const string prefix="CAMP2\tcheckpoint\t";
-                if(role=="host" && f[2]=="CAMP2\tmounted") BeginPlay();
+                if(role=="host" && sentCheckpoint && f[2]=="CAMP2\tmounted") peerMounted=true;
+                else if(role=="join" && mounted && f[2]=="CAMP2\tbegin") BeginPlay();
                 else if(role=="join" && !launched && f[2].StartsWith(prefix,StringComparison.Ordinal)
                         && Regex.IsMatch(f[2].Substring(prefix.Length),@"\A[a-zA-Z0-9_,. |\-]{1,16000}\z")) {
                     checkpoint=f[2].Substring(prefix.Length);
@@ -335,21 +337,40 @@ public sealed class RoomClient
         if(Now>=nextPing) {
             Send("PING\t"+Now+"\t"+(ping=="-"?"0":ping)); nextPing=Now+3000;
         }
-        // The relay opens the transport first. Hold gameplay until the
-        // guest has loaded the host checkpoint and acknowledged it.
-        if(staging && Now>=stageDeadline) {Finish("checkpoint");return;}
-        if(staging && role=="join" && launched && loaded) {
-            try {Backup();} catch(Exception) {Finish("backup");return;}
-            Send("DATA\t"+ticket+"\tCAMP2\tmounted");
-            BeginPlay();
-        } else if(!staging && phase=="loading" && role=="join") {
-            Send("READY\t"+ticket);phase="ready";Notify("ready");
-        } else if(!staging && phase=="loading" && loaded) {
-            try {Backup();}
-            catch(Exception) {Finish("backup");return;}
-            Send("READY\t"+ticket); phase="ready"; Notify("ready");
-        }
+        AdvanceLoad();
         if(playing) PumpOut();
+    }
+
+    // READY opens the relay only. Never wait for the host's decoration
+    // manager before telling the other PC to start a fresh game.
+    void AdvanceLoad()
+    {
+        if(playing || ticket=="-" || (phase!="loading" && phase!="ready")) return;
+        if(Now>=stageDeadline) {Finish("checkpoint");return;}
+        if(!transportReady) {
+            Send("READY\t"+ticket);
+            transportReady=true;
+        }
+        if(!staging) return;
+        if(role=="host" && !sentCheckpoint) {
+            bool startFresh=fresh && !resumeLive;
+            if(!startFresh && !opened) return;
+            string progress;
+            try {progress=startFresh?"new":HostCheckpoint();}
+            catch(IOException) {Finish("checkpoint");return;}
+            Send("DATA\t"+ticket+"\tCAMP2\tcheckpoint\t"+progress);
+            sentCheckpoint=true;
+        }
+        if(!launched || !loaded) return;
+        if(!mounted) {
+            try {Backup();} catch(Exception) {Finish("backup");return;}
+            mounted=true;
+            if(role=="join") Send("DATA\t"+ticket+"\tCAMP2\tmounted");
+        }
+        if(role=="host" && peerMounted) {
+            Send("DATA\t"+ticket+"\tCAMP2\tbegin");
+            BeginPlay();
+        }
     }
 
     void Loop()
@@ -365,6 +386,7 @@ public sealed class RoomClient
                     string live=Read(Live);
                     if(live!="" && live.Split('\t')[0]!=instance) break;
                     loaded=world!="-" && live==instance+"\tplay\t"+world;
+                    opened=loaded || (world!="-" && live==instance+"\topened\t"+world);
                 }
                 try {HandleCommand();Pump();}
                 catch(Exception e) {
