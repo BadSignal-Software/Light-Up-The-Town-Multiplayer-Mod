@@ -128,6 +128,7 @@ return function(api)
             else
                 z.edits[g]=nil
             end
+            if localMap==key then work[g]="live" end
             z.throws[g]=localMap==key and f and f[21]=="throw" or nil
             return true
         end
@@ -186,7 +187,7 @@ return function(api)
                 local before=view[g]
                 if row==before or (row and before and api.same(before,row)) then
                     view[g]=row
-                    work[g]=nil
+                    work[g],z.throws[g]=nil,nil
                 elseif not row then
                     local child=false
                     for h,old in pairs(view) do
@@ -201,7 +202,9 @@ return function(api)
                     local f=decode(row)
                     if f and not work[f[17]] then
                         if z.throws[g] then f[21]="throw"; z.throws[g]=nil end
-                        api.place(f)
+                        -- Only an unknown parent on a live edit gets the
+                        -- short grace period. A snapshot may still be building.
+                        api.place(f,work[g]=="live",z.rows[f[17]]~=nil)
                         view[g],work[g]=row,nil
                         return
                     end
