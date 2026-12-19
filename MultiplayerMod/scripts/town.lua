@@ -186,6 +186,7 @@ return function(api)
             if g~=held then
                 local before=view[g]
                 if row==before or (row and before and api.same(before,row)) then
+                    if row~=before and api.refine then api.refine(row) end
                     view[g]=row
                     work[g],z.throws[g]=nil,nil
                 elseif not row then

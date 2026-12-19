@@ -1,4 +1,4 @@
--- LUTTNet v0.0.32 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.0.33 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -593,7 +593,7 @@ local function prop_duplicates(entries)
 end
 -- Props are registered before impact. A new entry can appear without a
 -- separate UpdateDecorationInfo event. Only retain plain data between ticks.
-local propWatch = { due=0, untilTime=0, staged={} }
+local propWatch = { due=0, untilTime=0, staged={}, cables={} }
 local function watch_props()
     if not connected or applying or not CFG.enable_decorations then return end
     local now = os.clock()
@@ -625,6 +625,7 @@ end
 local dirty, refreshing, deferredHeld = {}, {}, nil
 local function cancel_local_read(g)
     dirty[g], refreshing[g] = nil, nil
+    propWatch.cables[g] = nil
     propWatch.staged[g] = nil
     if deferredHeld == g then deferredHeld = nil end
 end
@@ -804,6 +805,7 @@ local function check_cable_shape(actor, p, finish)
         worst = math.max(worst, (v.X-w.X)^2 + (v.Y-w.Y)^2 + (v.Z-w.Z)^2)
     end
     local detail = string.format(" (max %.1f, points %d/%d)", math.sqrt(worst), #live, #sent)
+    local tolerance = p.refined and 1 or 9
     if p.thrown and CFG.jiggle_lights and not p.writes and cable_setter_supported() then
         p.thrown = nil
         if worst > 9 then
@@ -818,11 +820,11 @@ local function check_cable_shape(actor, p, finish)
         end
         return "recheck"
     end
-    if worst <= 9 or (p.writes or 0) >= 2 then
+    if worst <= tolerance or (p.writes or 0) >= 2 then
         -- Also handle a cable that settled on its own or a mesh that wasn't
         -- ready during the write. Don't update it twice after a successful call.
-        if worst <= 9 and p.meshStatus ~= "mesh-update-called" then refresh_bulbs(actor, p) end
-        local status = worst > 9 and "curve-drift" or (p.writes and "curve-corrected" or "curve-matched")
+        if worst <= tolerance and p.meshStatus ~= "mesh-update-called" then refresh_bulbs(actor, p) end
+        local status = worst > tolerance and "curve-drift" or (p.writes and "curve-corrected" or "curve-matched")
         return status .. detail .. (p.meshStatus and " " .. p.meshStatus or "")
     end
     if not cable_setter_supported() then return "curve-setter-unavailable" .. detail end
@@ -961,7 +963,7 @@ local function apply_upsert(f, repair)
             local cf = cache[cg]
             if cf and create_from_fields(mgr, cf) then
                 queue_adj(cg, cf[19], cf)
-                if cf[2] == PROP and cf.received then checks[cg] = {f=cf,due=os.clock()+0.6} end
+                if cf.received then checks[cg] = {f=cf,due=os.clock()+0.6} end
             end
         end
         if #kids > 0 then log("rebuilt %d child decoration(s) of %s", #kids, g) end
@@ -1154,11 +1156,79 @@ local function refresh_cable(actor, g)
     return ok
 end
 
+-- At release the two pins can already be correct while the middle of
+-- the cable still reaches the hand. Show a tight span for impossible
+-- stretches, then sample the actual simulation after the landing.
+local function release_shape(f)
+    local points=decode_curve(f[20])
+    local function distance(a,b)
+        return math.sqrt((a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2)
+    end
+    local span=distance(points[1],points[#points])
+    local length=0
+    for i=2,#points do length=length+distance(points[i-1],points[i]) end
+    if length<=math.max(span,tonumber(f[16]) or 0)*1.25+12 then return end
+    local shape={}
+    for i,v in ipairs(match_particle_count({points[1],points[#points]},#points)) do
+        shape[i]=string.format("%.1f,%.1f,%.1f",v.X,v.Y,v.Z)
+    end
+    f[20]=table.concat(shape,"|")
+end
+
+local function sample_cables(now,held)
+    local due={}
+    for g,s in pairs(propWatch.cables) do
+        if cache[g]~=s.f or s.f.received or gone[g] or pending[g] or g==held then
+            propWatch.cables[g]=nil
+        elseif now>=s.due then
+            s.pass=s.pass+1
+            s.due=now+(s.pass==1 and 0.75 or 1.4)
+            if s.pass>=3 then propWatch.cables[g]=nil end
+            s.raw=nil
+            if not dirty[g] then due[g]=s end
+        end
+    end
+    if not next(due) then return end
+    local mgr=getMgr()
+    if not mgr then return end
+    mgr.MasterDecorationList:ForEach(function(k,v)
+        local g=guidStr(k:get())
+        local s=due[g]
+        if not s then return end
+        local info=v:get()
+        local ok,raw=pcall(live_curve,info)
+        if not ok or not anchored(raw,s.f) or raw==s.transient then return end
+        local pts,old=decode_curve(raw),decode_curve(s.f[20])
+        if #pts<3 or #pts>512 or #old<2 then return end
+        old=match_particle_count(old,#pts)
+        for i,p in ipairs(pts) do
+            local q=old[i]
+            if (p.X-q.X)^2+(p.Y-q.Y)^2+(p.Z-q.Z)^2>1 then
+                s.raw=raw
+                return
+            end
+        end
+    end)
+    for g,s in pairs(due) do
+        if s.raw and cache[g]==s.f and not dirty[g] then
+            s.f[20],s.raw=s.raw,nil
+            local row=table.concat(s.f,"\t")
+            lastLine[g]="U\t"..row
+            if town and town.ready() then town.edit(g,row) else send(lastLine[g]) end
+            vlog("-> settled cable %s pass %d",g,s.pass)
+        end
+    end
+end
+
 local function flush_dirty()
     local now = os.clock()
     local scan = connected and CFG.enable_decorations and now >= propWatch.due
-    if not scan and next(dirty) == nil and not deferredHeld then return end
+    if not scan and next(dirty) == nil and not deferredHeld and not next(propWatch.cables) then return end
     local held = held_guid()
+    if connected and CFG.enable_decorations and next(propWatch.cables) then
+        local ok,err=pcall(sample_cables,now,held)
+        if not ok then vlog("cable sample: %s",tostring(err)) end
+    end
     if deferredHeld and deferredHeld ~= held then
         dirty[deferredHeld] = dirty[deferredHeld] or now
         deferredHeld = nil
@@ -1256,11 +1326,16 @@ local function flush_dirty()
                     gone[g] = nil
                     lastCore[g], cache[g] = core, f
                     if f[21] == "approx" then dirty[g] = now + 0.10 end
-                    lastLine[g] = "U\t" .. table.concat(f, "\t")
                     lastTouched = g
                     local thrown = (not old or (not old.received and curve_upgrade(old, f)))
                         and f[18]:find("/Cables/StringLights/", 1, true)
                         and f[21] == nil and anchored(f[20], f)
+                    if not f[21] and f[2]:find("Cable",1,true) and anchored(f[20],f) then
+                        local initial=f[20]
+                        if thrown and not is_neon(f) then release_shape(f) end
+                        propWatch.cables[g]={f=f,pass=0,due=now+0.4,transient=initial~=f[20] and initial or nil}
+                    end
+                    lastLine[g] = "U\t" .. table.concat(f, "\t")
                     local line = lastLine[g] .. (thrown and "\tthrow" or "")
                     if town and town.ready() then town.edit(g,line:sub(3)) else send(line) end
                     vlog("-> U %s %s", g, short(f[2] == PROP and f[18] or f[2]))
@@ -2274,6 +2349,23 @@ local coats = require("coats")({
 town = require("town")({
     send=send,log=log,split=split_tab,remove=apply_destroy,
     place=function(f,live,parentOnMap) queue_upsert(f,false,live,parentOnMap) end,
+    -- Same pins, new points. Keep the actor, its children and any current
+    -- landing animation. An echoed local edit must never take ownership.
+    refine=function(row)
+        local f=split_tab(row)
+        local g=f[1]
+        if not CFG.send_particles or not f[2]:find("Cable",1,true) or
+            f[21]=="approx" or not anchored(f[20],f) then return end
+        local queued=pending[g]
+        local previous=queued and queued.f or cache[g]
+        if not previous or not (queued or previous.received) or previous[20]==f[20] or
+            not anchored(f[20],previous) or not similar(table.concat(previous,"\t",1,19),table.concat(f,"\t",1,19)) then return end
+        previous[20]=f[20]
+        if queued then return end
+        local p=checks[g]
+        if not p or p.f~=previous then p={f=previous}; checks[g]=p end
+        p.writes,p.meshStatus,p.due,p.refined=nil,nil,os.clock(),true
+    end,
     same=function(a,b)
         local x,y=split_tab(a),split_tab(b)
         return similar(table.concat(x,"\t",1,19),table.concat(y,"\t",1,19))
@@ -2283,7 +2375,9 @@ town = require("town")({
 campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
 travel.dialogue=require("dialogue")({valid=isvalid,send=send,log=log})
-travel.scenes=require("scenes")({asset=findObj,world=UEHelpers.GetWorld,controller=UEHelpers.GetPlayerController,valid=isvalid,send=send,log=log})
+travel.scenes=require("scenes")({asset=findObj,world=UEHelpers.GetWorld,controller=UEHelpers.GetPlayerController,
+    valid=isvalid,send=send,log=log,endingAudio=travel.dialogue.ending,
+    notify=function(msg) if travel.notify then travel.notify(msg) end end})
 -- Temporary multiplayer testing shortcut. Only queue work from input callbacks.
 do
     local function grant()
@@ -2311,7 +2405,7 @@ function travel.reset()
     heldWanted, heldKey, lastHeldKey, lastIdent = nil, "-", "", nil
     dirty, refreshing, deferredHeld, checks, pending, adjQueue = {}, {}, nil, {}, {}, {}
     lastLine, lastTouched, lastCore, cache, suppress, gone, postPlan = {}, nil, {}, {}, {}, {}, {}
-    propWatch = { due=0, untilTime=0, staged={} }
+    propWatch = { due=0, untilTime=0, staged={}, cables={} }
     connectedAt = os.clock()
     travel.ready = false
 end
@@ -2354,7 +2448,9 @@ local function handle(line)
                 target = nil
                 reset_throws()
                 campaign.travel()
-                travel.scenes.reset()
+                if not travel.scenes.peerTravel(travel.map,f[1],town.host(),os.clock()) then
+                    travel.scenes.reset()
+                end
                 progress.reset()
                 coats.travel()
                 travel.dialogue.reset()
@@ -2414,7 +2510,7 @@ local function handle(line)
         campaign.reset()
         travel.role=nil
         reset_throws()
-        propWatch = { due=0, untilTime=0, staged={} }
+        propWatch = { due=0, untilTime=0, staged={}, cables={} }
         verify_placements(true)
         checks, pending, adjQueue = {}, {}, {}
         travel.ready = false; travel.peer = "-"
@@ -2676,6 +2772,7 @@ do
             local mgr=getMgr()
             return mgr~=nil and mgr.DecorationsFullyLoaded~=false
         end,function() return connected end)
+        travel.notify=rooms.notify
         function rooms.position()
             if not connected or travel.map=="-" or travel.map~=travel.peer or not target
                 or not safeProxy(puppet) or puppet.bHidden then return end
@@ -2695,4 +2792,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.0.32 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.0.33 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")

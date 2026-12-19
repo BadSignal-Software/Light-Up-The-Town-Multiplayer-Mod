@@ -26,14 +26,14 @@ return function(api)
             state.blocked[id],state.off[id]=nil,nil
         end
     end
-    local function tutorialGates(guest)
-        triggers(function(a,p)
+    local function tutorialGates(guest,tutorial)
+        if tutorial or not guest then triggers(function(a,p)
             if (p.X+20943)^2+(p.Y+10511)^2+(p.Z-7422)^2<90^2 then
                 if guest then
                     if a.InteractionEnabled==true then switch(a,true,true) end
                 elseif state.blocked[a:GetFullName()] and not state.answered then switch(a,false) end
             end
-        end)
+        end) end
         for _,chuck in ipairs(FindAllOf("Character_Chuck_C") or {}) do
             if api.valid(chuck) and api.valid(chuck.DialogueComponent) then
                 local trigger=chuck.DialogueComponent.CharacterInteractionTrigger
@@ -143,14 +143,143 @@ return function(api)
             end
         end
     end
+    -- Only the tutorial director offers this override during a cinematic.
+    -- Let the host use the normal input path. Mirror the two decisions
+    -- separately so a slow guest still runs MapOpened before the click.
+    local function mapWidget(pawn)
+        local map=pawn.MapRef
+        if api.valid(map) and api.valid(map.MapWidget) then return map.MapWidget end
+    end
+    local function prompt(m,hide)
+        local director=FindFirstOf("LS_HomeTutEnd_DirectorBP_C")
+        if not api.valid(director) then return end
+        local tip=director.MapTut
+        if not api.valid(tip) then return end
+        if hide and not m.tip then
+            local opacity=tip:GetRenderOpacity()
+            if type(opacity)~="number" then return end
+            m.tip,m.opacity=tip:GetFullName(),opacity
+            tip:SetRenderOpacity(0)
+        elseif not hide and m.tip==tip:GetFullName() then
+            tip:SetRenderOpacity(m.opacity)
+            m.tip=nil
+        end
+    end
+    local function releaseMap()
+        local m=state.map
+        if not m or not m.pawn then return end
+        local pc=api.controller()
+        local pawn=api.valid(pc) and pc:K2_GetPawn()
+        if not api.valid(pawn) or pawn:GetFullName()~=m.pawn then return end
+        if m.waiting then
+            pawn.ForceLetPlayerOpenMap=true
+            if m.tip then pcall(prompt,m,false) end
+        end
+        if m.original~=nil then pawn.CanOpenMap=m.original end
+        local ui=mapWidget(pawn)
+        if ui and m.disabled==ui:GetFullName() then ui:SetIsEnabled(true) end
+        m.pawn=nil
+    end
+    local function announce(m,stage)
+        if m.sent==stage or m.sent=="Suburb01" then return end
+        m.sent=stage
+        api.send("CAMP2\tfirstmap\tTutHome\t"..stage)
+    end
+    local bound
+    local function bindMap()
+        if bound then return end
+        local path="/Game/Sequences/02_HomeTutEnd/LS_HomeTutEnd.LS_HomeTutEnd_DirectorBP_C:MapLocationPressed"
+        bound=pcall(RegisterHook,path,function(_,arg)
+            local m=state.map
+            if not m or not m.host then return end
+            pcall(function()
+                local widget=arg:get()
+                if api.valid(widget) and widget.MapLocationRow.RowName:ToString()=="Suburb01" then
+                    announce(m,"Suburb01")
+                end
+            end)
+        end)
+    end
+    local function firstMap(now,pawn,host)
+        local m=state.map
+        if m.done then return end
+        local ui=mapWidget(pawn)
+        if host then
+            m.host=true
+            if not bound and now>=(m.retry or 0) then m.retry=now+2;bindMap() end
+            if ui and ui.BypassButtonFunctionality then
+                announce(m,"open")
+            elseif m.sent=="open" and not ui then
+                -- Fallback for builds without a hookable sequence director.
+                -- The tutorial map cannot be closed until the correct click.
+                announce(m,"Suburb01")
+            end
+            return
+        end
+        if pawn.ForceLetPlayerOpenMap==true then
+            m.waiting=true
+            pawn.ForceLetPlayerOpenMap=false
+        end
+        if not m.waiting and not (ui and ui.BypassButtonFunctionality) then return end
+        if not m.pawn then
+            m.pawn=pawn:GetFullName()
+            m.original=pawn.CanOpenMap
+            if m.waiting and not m.open then
+                pcall(prompt,m,true)
+                if api.notify then api.notify("Waiting for the host to open the map") end
+            end
+        end
+        if m.pawn~=pawn:GetFullName() then return end
+        if pawn.CanOpenMap then pawn.CanOpenMap=false end
+        if not ui and m.open and not m.requested then
+            -- Same mode and immediate flag as IA_OpenMap in game 1.1.1.
+            m.requested=now
+            pawn:SwitchPlayerMode(2,false)
+            ui=mapWidget(pawn)
+        end
+        if ui and ui.BypassButtonFunctionality then
+            m.waiting=false
+            if not m.disabled and ui:GetIsEnabled() then
+                ui:SetIsEnabled(false)
+                m.disabled=ui:GetFullName()
+            end
+            if not m.select or now<(m.next or 0) then return end
+            m.selectAt=m.selectAt or now
+            m.next=now+0.15
+            -- Only pass the live local button from this widget tree. Never
+            -- turn a packet into a level name, object path or raw travel call.
+            for _,button in ipairs(FindAllOf("UI_MapLocation_C") or {}) do
+                if api.valid(button) and button.MapLocationRow.RowName:ToString()=="Suburb01" then
+                    local tree=button:GetOuter()
+                    local owner=api.valid(tree) and tree:GetOuter()
+                    if api.valid(owner) and owner:GetFullName()==ui:GetFullName() then
+                        ui:LocationButtonPressed(button)
+                        m.done=true
+                        if m.original~=nil then pawn.CanOpenMap=m.original end
+                        api.log("followed host tutorial map selection")
+                        return
+                    end
+                end
+            end
+        end
+    end
+    -- Host travel can arrive before the guest's local map finishes opening.
+    function S.peerTravel(key,destination,host,now)
+        if not host and key=="TutHome" and destination=="Suburb01" and state.ending then
+            local m=state.map
+            m.open,m.select,m.untilTime=true,true,now+6
+            return true
+        end
+    end
     function S.reset()
+        pcall(releaseMap)
         if state.blocked and next(state.blocked) then pcall(tutorialGates,false) end
         pcall(release,false)
         if state.changed and next(state.changed) then
             state.due=0
             pcall(S.tick,os.clock(),"-",false,nil,nil,false)
         end
-        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},height={},blocked={},off={},opened={},await={},started={}}
+        state={due=0, retry=0, clocks={}, changed={},sent={},doors={},height={},blocked={},off={},opened={},await={},started={},map={}}
     end
     S.reset()
     -- Both traces hold the pawn at the origin during the intro, then at
@@ -198,7 +327,10 @@ return function(api)
     end
     function S.receive(f,host,key,peer,now)
         if key=="-" or key~=peer or key~=f[2] then return end
-        if f[1]=="barn" and key=="TutHome" and not host and f[3]=="leaving" then
+        if f[1]=="firstmap" and key=="TutHome" and not host and #f==3 then
+            if f[3]=="open" or f[3]=="Suburb01" then state.map.open=true end
+            if f[3]=="Suburb01" then state.map.select=true end
+        elseif f[1]=="barn" and key=="TutHome" and not host and f[3]=="leaving" then
             if not state.authorized then api.log("host authorized barn departure via %s",f[3]) end
             state.authorized=true
             state.exitUntil=now+12
@@ -248,6 +380,7 @@ return function(api)
         if playing and active then
             if id=="LS_HomeTutEnd" and key=="TutHome" then
                 state.endCamera=now+0.5
+                state.ending=true
             elseif id=="LS_01_CamMoveFromBarn" or id=="LS_01_ReturnCamToPlayer" then
                 state.departing=now+0.45
                 if not state.barnCamera then
@@ -290,8 +423,8 @@ return function(api)
                 end
             end
             if state.lock and (not active or now>state.lock.untilTime) then pcall(release,true) end
-            if (active and key=="TutHome") or next(state.blocked) then
-                local ok,err=pcall(tutorialGates,active and not host and key=="TutHome")
+            if (active and not host) or next(state.blocked) then
+                local ok,err=pcall(tutorialGates,active and not host,key=="TutHome")
                 if not ok and not state.gateError then state.gateError=true;api.log("tutorial gate: %s",tostring(err)) end
             end
             if active and key=="TutHome" and api.controller then
@@ -345,7 +478,28 @@ return function(api)
                 end
             end
         end
-        if active and key=="TutHome" and (state.clocks.LS_HomeTutEnd or now<(state.endCamera or 0)) then hide=true end
+        local m=state.map
+        if key=="TutHome" and pawn and state.ending and (active or now<(m.untilTime or 0)) then
+            if not m.done then
+                local ok,err=pcall(firstMap,now,pawn,host)
+                if not ok or (m.requested and now>m.requested+3 and m.waiting)
+                    or (m.selectAt and not m.done and now>m.selectAt+3) then
+                    api.log("tutorial map control: %s",tostring(err or "map unavailable"))
+                    m.done=true
+                    pcall(releaseMap)
+                end
+            end
+        elseif m.pawn then pcall(releaseMap) end
+        if active and not host and key=="TutHome" and state.ending and api.endingAudio and not state.audioDone then
+            state.audioUntil=state.audioUntil or now+1
+            if now<=state.audioUntil and now>=(state.audioRetry or 0) then
+                state.audioRetry=now+0.12
+                local ok,done=pcall(api.endingAudio,pawn)
+                state.audioDone=ok and done
+                if not ok then api.log("tutorial audio: %s",tostring(done)) end
+            end
+        end
+        if active and key=="TutHome" and (state.clocks.LS_HomeTutEnd or now<(state.endCamera or 0) or m.pawn) then hide=true end
         return hide
     end
     return S
