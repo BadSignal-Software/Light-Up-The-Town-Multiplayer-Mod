@@ -41,6 +41,7 @@ return function(api)
     function P.receive(field, id)
         if not validKey(field, id) then return end
         received[field] = received[field] or {}
+        if not received[field][id] then nextPoll=0 end
         received[field][id] = true
     end
     local function inspect(save, field)
@@ -106,6 +107,7 @@ return function(api)
                 api.log("purchase confirmed %s %s",field,id)
             end
             refresh[field] = { tries=0, done={} }
+            nextPoll=0 -- refresh the open inventory on the next game tick
         end
         data.keys = result.keys
         api.log("progress %s count %d -> %d", field, count, #values)
@@ -188,7 +190,7 @@ return function(api)
 
     local function poll(now)
         if now < nextPoll then return end
-        nextPoll = now + 0.5
+        nextPoll = now + 0.25
         local gi = FindFirstOf("GameInstance_LUTT_C")
         if not api.valid(gi) then return end
         local save = gi.CurrentUserSave
