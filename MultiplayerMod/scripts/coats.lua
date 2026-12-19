@@ -128,6 +128,7 @@ return function(api)
         if result[0] then palette=result end
         return palette
     end
+    local zero="0.00000,0.00000,0.00000"
     local function savedCoat()
         local gi=FindFirstOf("GameInstance_LUTT_C")
         if not api.valid(gi) or not api.valid(gi.CurrentUserSave) then return end
@@ -159,10 +160,14 @@ return function(api)
             local color=lookup and lookup[indices[i]] or defaults[i]
             parts[i]="Color"..i.."="..color
         end
+        -- An uninitialised slot has three zero vectors and no palette choice.
+        -- Keep legitimate black choices when backed by the player's palette.
+        if not (lookup and lookup[indices[1]]) and defaults[1]==zero and
+            defaults[2]==zero and defaults[3]==zero then return nil,selected end
         return "COAT\t"..selected.."\t"..table.concat(parts,"\t")
     end
     local function capture(pawn)
-        local ok,saved=pcall(savedCoat)
+        local ok,saved,empty=pcall(savedCoat)
         if ok and saved then return saved end
         local c,form,seen=body(pawn)
         if not c then return nil,"no starter slot or mesh: "..seen..(ok and "" or tostring(saved)) end
@@ -177,7 +182,12 @@ return function(api)
                 end
             end)
         end)
-        if #parts==0 then return end
+        local hasColor=false
+        for _,part in ipairs(parts) do if part:sub(-#zero)~=zero then hasColor=true end end
+        if not hasColor then
+            if empty then return "COAT\t"..empty.."\tdefault" end
+            return
+        end
         table.sort(parts)
         return "COAT\t"..form.."\t"..table.concat(parts,"\t")
     end
@@ -185,6 +195,11 @@ return function(api)
     local aliases={}
     local hidden,menuPoll=nil,0
     local handOutfit
+    function C.travel()
+        -- Preserve only plain colour data across travel, never a material or pawn.
+        palette,material,component,applied,hidden,handOutfit=nil,nil,nil,nil,nil,nil
+        nextPoll,menuPoll,deadline=0,0,0
+    end
     function C.reset()
         palette=nil
         hidden,menuPoll=nil,0
@@ -195,13 +210,15 @@ return function(api)
     function C.receive(f)
         if not forms[f[1]] or #f<2 or #f>9 then return end
         local params={}
-        for i=2,#f do
+        local default=#f==2 and f[2]=="default"
+        for i=2,default and 1 or #f do
             local name,r,g,b=f[i]:match("^([%w _%-]+)=([%d.]+),([%d.]+),([%d.]+)$")
             if not name or #name>48 or not name:lower():find("colou?r") then return end
             r,g,b=tonumber(r),tonumber(g),tonumber(b)
             if not r or not g or not b or math.max(r,g,b)>16 then return end
             params[name]={R=r,G=g,B=b,A=1}
         end
+        if default and wanted and wanted.form==f[1] then return end
         wanted={form=f[1],params=params,key=table.concat(f,"\t")}
     end
     local function apply(proxy,pawn)
@@ -294,6 +311,8 @@ return function(api)
         if now<nextPoll or not api.valid(pawn) then return end
         nextPoll=now+0.5
         local ok,line,why=pcall(capture,pawn)
+        if ok and line and line:match("\tdefault$") and last and
+            line:match("^COAT\t(%w+)")==last:match("^COAT\t(%w+)") then line=last end
         if not ok then warn(line)
         elseif not line then warn(why or "no local starter coat colours")
         elseif line~=last or now>=deadline then
