@@ -17,10 +17,10 @@ return function(api)
     end
     local function distance(a,b) return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2 end
     local function blocked(name)
-        return not state.host and state.key=="TutHome" and name=="Character_Chuck_C"
+        return not state.host and name=="Character_Chuck_C"
     end
     function D.reset()
-        state={inbox={},recent={},due=0,serial=0,lastInteraction=-100,lastPress=-100}
+        state={inbox={},recent={},ending={},due=0,serial=0,lastInteraction=-100,lastPress=-100}
     end
     D.reset()
     local function emit(speaker,name,now)
@@ -61,6 +61,9 @@ return function(api)
         local talk=state.talk
         local name=unwrap(id):ToString()
         if not line(name) then return end
+        if state.key=="TutHome" and (name=="02_HTEnd_Bean_Full" or name=="02_HTEnd_Chuck_Full") then
+            state.ending[name]=true
+        end
         if actor:GetAddress()==state.pawn then
             speaker="Bean"
         elseif not npc(speaker) or blocked(speaker) then return end
@@ -109,8 +112,11 @@ return function(api)
             for _,a in ipairs(FindAllOf("BP_CharacterInteractionTrigger_C") or {}) do
                 if api.valid(a) and a.InteractionEnabled==true and
                     distance(a:K2_GetActorLocation(),pawn:K2_GetActorLocation())<=math.min(tonumber(a.SphereRadius) or 200,250)^2 then
-                    if api.valid(trigger) then return end
-                    trigger=a
+                    local owner=a:GetAttachParentActor()
+                    if api.valid(owner) and npc(class(owner)) and not blocked(class(owner)) then
+                        if api.valid(trigger) then return end
+                        trigger=a
+                    end
                 end
             end
         end
@@ -128,6 +134,9 @@ return function(api)
     function D.receive(f,key,peer,now)
         if key=="-" or key~=peer or f[2]~=key or #f~=9 or not npc(f[4]) or
             (f[5]~="Bean" and f[5]~=f[4]) or not line(f[9]) then return end
+        -- The full-length tracks follow the local cinematic, even when
+        -- the listener was nowhere near Chuck when the host answered.
+        if key=="TutHome" and (f[9]=="02_HTEnd_Bean_Full" or f[9]=="02_HTEnd_Chuck_Full") then return end
         local n=tonumber(f[3])
         if not n or n%1~=0 or n<1 or n>2147483647 or n<=(state.received or 0) then return end
         local p={X=tonumber(f[6]),Y=tonumber(f[7]),Z=tonumber(f[8])}
@@ -138,7 +147,7 @@ return function(api)
     end
     local function play(event,now,pawn,puppet)
         if event.key~=state.key or now-event.at>1 or
-            (state.host and state.key=="TutHome" and event.name=="Character_Chuck_C") then return end
+            (state.host and event.name=="Character_Chuck_C") then return end
         local token=event.speaker.."\t"..event.id
         if now-(state.recent[token] or -100)<1 then return end
         local pos=pawn:K2_GetActorLocation()
@@ -166,6 +175,26 @@ return function(api)
                 end
             end
         end
+    end
+    -- Convo_HomeTut_End normally starts these alongside the sequence.
+    -- A following guest bypasses that conversation and has no visible proxy.
+    function D.ending(pawn)
+        if state.host or state.key~="TutHome" then return end
+        local function track(actor,id)
+            if state.ending[id] or not api.valid(actor) then return end
+            local source=actor.DialogueComponent
+            if not api.valid(source) then return end
+            state.playing=true
+            local ok,err=pcall(function() source:PlayDialogueFromID(FName(id)) end)
+            state.playing=false
+            state.ending[id]=ok
+            if not ok then api.log("ending audio: %s",tostring(err)) end
+        end
+        track(pawn,"02_HTEnd_Bean_Full")
+        if not state.ending["02_HTEnd_Chuck_Full"] then
+            track(FindFirstOf("Character_Chuck_C"),"02_HTEnd_Chuck_Full")
+        end
+        return state.ending["02_HTEnd_Bean_Full"] and state.ending["02_HTEnd_Chuck_Full"]
     end
     function D.tick(now,key,host,pawn,puppet,active)
         if not active or key=="-" or not api.valid(pawn) then state.key=nil;return end
