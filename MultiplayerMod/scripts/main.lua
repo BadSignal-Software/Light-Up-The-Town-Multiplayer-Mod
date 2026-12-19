@@ -1,4 +1,4 @@
--- LUTTNet v0.14.0 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.0.32 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -36,7 +36,7 @@ local CFG = {
     held_trace     = true,    -- crash breadcrumbs: if the game dies inside a held-item step, the next launch turns that side off
     jiggle_lights  = true,    -- bounce newly thrown strings while keeping their ends fixed
     debug_anim     = false,    -- log puppet speed about once a second (set false once animations work)
-    tick_ms        = 33,      -- main loop (puppet smoothing); inbox + position every 3rd tick
+    tick_ms        = 33,      -- game thread, including live input and decoration updates
 }
 
 local MGR = "/Game/Blueprints/DecorationManager/BP_DecorationManager.BP_DecorationManager_C"
@@ -597,7 +597,7 @@ local propWatch = { due=0, untilTime=0, staged={} }
 local function watch_props()
     if not connected or applying or not CFG.enable_decorations then return end
     local now = os.clock()
-    propWatch.due = math.min(propWatch.due, now+0.15)
+    propWatch.due = math.min(propWatch.due, now+0.08)
     propWatch.untilTime = now+3
 end
 
@@ -906,7 +906,7 @@ local function verify_placements(finish, onlyGuid)
             p.due = now
             checks[g] = p
         elseif status == "recheck" then
-            p.due = now + 0.65
+            p.due = now + (p.thrown and p.waited and 0.15 or 0.65)
             checks[g] = p
         elseif status == "no-actor" and cache[g] == p.f and not p.retried then
             retry_placement(g, p, status)
@@ -1009,7 +1009,7 @@ end
 -- Remote updates are queued: cables are held briefly so rapid edits collapse into one change,
 -- and a decoration waits for its parent to exist before it is created.
 local joinExisting = {}
-local function queue_upsert(f, initial)
+local function queue_upsert(f, initial, live, parentOnMap)
     local g = f[1]
     -- A peer's saved pose is not a live edit. Never tear down an existing
     -- cable chain, undo a local deletion or replace a queued edit on join.
@@ -1036,15 +1036,20 @@ local function queue_upsert(f, initial)
         f[18]:find("/Cables/StringLights/", 1, true) and anchored(f[20], f)
         and (not cache[g] or curve_upgrade(cache[g], f))
     if f[21] == "throw" then f[21] = nil end
-    -- The first endpoint can still follow the hand. Let the captured throw
-    -- supersede it before spawning an actor that would need tearing down.
-    local delay = thrown and 0.15 or (isCable and 0.7 or 0)
-    if isCable and f[21]=="approx" and f[18] and f[18]:find("/Cables/StringLights/",1,true) then
-        delay = 1.8
+    -- A completed release carries both fixed anchors. There is no need to
+    -- hold that edit for another packet. Keep coalescing unfinished curves.
+    local delay = isCable and 0.7 or 0
+    if thrown then
+        delay=0
+    elseif isCable and f[21]=="approx" and f[18] and f[18]:find("/Cables/StringLights/",1,true) then
+        delay=live and 0.35 or 1.8
+    elseif live and isCable and anchored(f[20],f) then
+        delay=0.075
     end
     local deadline = old and old.giveup or (now + 3.0)
     pending[g] = { f=f, initial=initial, thrown=thrown, due=math.min(now + delay,deadline),
-                   giveup=deadline }
+                   giveup=deadline,
+                   orphanAt=live and not parentOnMap and (now+0.25) or nil }
 end
 
 local function process_pending(maxN)
@@ -1062,7 +1067,8 @@ local function process_pending(maxN)
             local known = (not hasPar) or (lastCore[par] ~= nil)
             local deleted = hasPar and gone[par]
             local replacing = hasPar and pending[par] and not deleted
-            if ((known or deleted) and not replacing) or now >= p.giveup then
+            local orphan=not known and p.orphanAt and now>=p.orphanAt and not pending[par]
+            if ((known or deleted) and not replacing) or orphan or now >= p.giveup then
                 if not known then
                     if not deleted then log("parent %s of %s never arrived - creating without it", par, g) end
                     p.f[17] = ZERO_GUID
@@ -1070,7 +1076,7 @@ local function process_pending(maxN)
                 pending[g] = nil
                 local repair = p.retried and cache[g] == p.f
                 if apply_upsert(p.f, repair) then
-                    p.due = now + (p.thrown and 0.15 or 0.6)
+                    p.due = now + (p.thrown and 0.065 or 0.6)
                     checks[g] = p
                 else
                     retry_placement(g, p, "create-failed")
@@ -1126,7 +1132,7 @@ end
 
 local function clean_parent(fields, present)
     local par = fields[17]
-    if fields[2]:find("Cable", 1, true) and par ~= ZERO_GUID and
+    if (fields[2]==PROP or fields[2]:find("Cable", 1, true)) and par ~= ZERO_GUID and
         (par == fields[1] or not present[par]) then
         fields[17] = ZERO_GUID
         return true
@@ -1159,12 +1165,14 @@ local function flush_dirty()
     end
     local ready = {}
     for g, t in pairs(dirty) do
-        if now - t >= 0.25 then ready[g] = true end
+        -- Wait until the hook unwinds. A manager refresh has already
+        -- sampled the finished actor, so read it on the next tick.
+        if now-t >= (refreshing[g] and 0 or 0.055) then ready[g] = true end
     end
     if not scan and not next(ready) then return end
     local mgr = getMgr()
     if not mgr then return end
-    if scan then propWatch.due = now + (now < propWatch.untilTime and 0.25 or 2) end
+    if scan then propWatch.due = now + (now < propWatch.untilTime and 0.12 or 2) end
 
     local found, present = {}, {}
     local ok, err = pcall(function()
@@ -1247,7 +1255,7 @@ local function flush_dirty()
                 else
                     gone[g] = nil
                     lastCore[g], cache[g] = core, f
-                    if f[21] == "approx" then dirty[g] = now + 0.25 end
+                    if f[21] == "approx" then dirty[g] = now + 0.10 end
                     lastLine[g] = "U\t" .. table.concat(f, "\t")
                     lastTouched = g
                     local thrown = (not old or (not old.received and curve_upgrade(old, f)))
@@ -1437,7 +1445,8 @@ end
 
 local function reset_throws()
     throws.index, throws.pos, throws.last, throws.pending = nil, nil, nil, nil
-    throws.sent, throws.waiting = nil, nil
+    throws.sent, throws.waiting, throws.kick = nil, nil, nil
+    throws.queue={}
 end
 
 local function observe_throw()
@@ -1489,22 +1498,31 @@ local function receive_throw(f)
     if not connected or not CFG.sync_animation or not CFG.enable_puppet then return end
     local i, rate = tonumber(f[1]), tonumber(f[2]) or 1
     if not throws.names[i] or not (rate >= 0.25 and rate <= 4) then return end
-    throws.pending = { index=i, rate=rate, at=os.clock() }
+    throws.queue=throws.queue or {}
+    if #throws.queue>=4 then table.remove(throws.queue,1) end
+    table.insert(throws.queue,{index=i, rate=rate, at=os.clock()})
 end
 
 local function play_throw()
-    local event = throws.pending
-    if not event then return end
-    throws.pending = nil
-    if os.clock() - event.at > 0.5 or not isvalid(puppet) then return end
+    local now=os.clock()
+    local q=throws.queue
+    if not q or not isvalid(puppet) then return end
+    while q[1] and now-q[1].at>0.85 do table.remove(q,1) end
+    if not q[1] or (throws.kick and now-throws.kick<0.17) then return end
+    local event=q[1]
     local ok, duration = pcall(function()
         local montage = findObj(throw_path(event.index))
         if not isvalid(montage) or class_name(montage) ~= "AnimMontage" then return end
         return puppet:PlayAnimMontage(montage, event.rate, FName("None"))
     end)
     if ok and tonumber(duration) and duration > 0 then
+        table.remove(q,1)
+        throws.kick=now
         vlog("<- throw %s", throws.names[event.index])
     else
+        event.tries=(event.tries or 0)+1
+        if event.tries<3 then return end
+        table.remove(q,1)
         log("throw playback failed %s: %s", throws.names[event.index], tostring(duration))
     end
 end
@@ -1632,12 +1650,17 @@ local function set_held_wanted(f)
     -- Everything here came over the network, so it is checked before it is ever handed to the engine.
     local kind = f[1]
     local key
+    local function heldNumber(i,default)
+        local n=tonumber(f[i])
+        if not n or not (math.abs(n)<=100000) then return default end
+        return n
+    end
     if kind ~= "S" and kind ~= "K" then
         heldWanted, key = nil, "-"
     elseif type(f[2]) ~= "string" or not f[2]:match("^/[%w_/%.%-]+$") then
         heldWanted, key = nil, "-"
     else
-        local function n(i, d) return tonumber(f[i]) or d end
+        local n=heldNumber
         local function sc(i) local v = n(i, 1); if v < 0.01 then v = 0.01 elseif v > 20 then v = 20 end; return v end
         local attach = ATTACH_OK[f[6] or ""] and f[6] or "ObjectRight"
         local socket = (f[7] and f[7]:match("^[%w_%.%-]+$")) and f[7] or "None"
@@ -1645,7 +1668,8 @@ local function set_held_wanted(f)
                        attach = attach, socket = socket,
                        lx = n(8, 0), ly = n(9, 0), lz = n(10, 0), rp = n(11, 0), ry = n(12, 0), rr = n(13, 0) }
         if f[2] == heldLights and f[14] and #f[14] <= 256 then heldWanted.palette = f[14] end
-        key = table.concat({ kind, f[2], attach, socket, heldWanted.palette or "" }, "|")
+        key = table.concat({ kind, f[2], attach, socket, heldWanted.palette or "",
+            heldWanted.sx,heldWanted.sy,heldWanted.sz }, "|")
     end
     if key ~= heldKey then
         heldKey = key
@@ -1655,6 +1679,7 @@ local function set_held_wanted(f)
         if not isvalid(heldVisual) then
             heldDirty = true
         else
+            if isvalid(puppet) and puppet.bHidden then return end
             local ok, visible = pcall(revealHeld, heldVisual, heldWanted.kind)
             if ok and not visible then heldDirty = true end
         end
@@ -1802,6 +1827,7 @@ local function safeProxy(p)
     return ok and safe
 end
 
+local anim = {}
 local function spawn_puppet()
     if not getPawn() then return end
     local cls = findObj(CFG.puppet_class)
@@ -1817,8 +1843,11 @@ local function spawn_puppet()
         return
     end
     puppet = p
+    anim = { vx=0,vy=0,dbg=0 }
     pcall(function() puppet:SetActorEnableCollision(false) end)
     pcall(function() puppet.CharacterMovement:SetMovementMode(0, 0) end)
+    -- Keep the animation graph running, but don't integrate gravity on the proxy.
+    pcall(function() puppet.CharacterMovement:SetComponentTickEnabled(false) end)
     heldDirty = true      -- a new puppet needs the held item attached again
     puppetBornAt = os.clock()
     log("puppet spawned")
@@ -1834,7 +1863,63 @@ end
 -- We write a Velocity into its movement component, which is what the walk/run animation reads.
 -- Preferred source: the real velocity measured on the other player's game (sent with each position).
 -- Fallback (other player on an older version): measure how fast the puppet itself moved this tick.
-local anim = { lastT = nil, vx = 0, vy = 0, dbg = 0 }
+local function airborne(now,teleported)
+    local fresh = not teleported and now-target.t<0.45
+    local vz=fresh and target.vz or 0
+    local air=fresh and (target.air==true or (target.air==nil and math.abs(vz)>60))
+    local movement=puppet.CharacterMovement
+    if air~=anim.air then
+        movement:SetMovementMode(air and 3 or 0,0)
+        anim.air=air
+        if air and not (throws.kick and now-throws.kick<0.45) then
+            local name=vz>0 and "Player_Jump_01_Montage" or "PlayerAnim_FallStart_Montage"
+            local m=findObj("/Game/Blueprints/Player/Animation/Movement/JumpingFalling/"..name.."."..name)
+            if isvalid(m) and class_name(m)=="AnimMontage" then
+                puppet:PlayAnimMontage(m,1,FName("None"))
+            end
+        end
+    end
+    movement.Velocity={X=anim.vx,Y=anim.vy,Z=vz}
+end
+
+-- Spring about the hand socket. No rigid body, collision or changes to the
+-- sender's pose. Clamp after stalls and discard inertia on item changes.
+local function swing_held(now)
+    local w=heldWanted
+    if not CFG.jiggle_lights or not w or w.mesh~=heldLights or not isvalid(heldVisual) then
+        anim.spring=nil
+        return
+    end
+    local id=heldVisual:GetAddress()
+    local s=anim.spring
+    if not s or s.id~=id or now-s.t>0.25 then
+        s={id=id,t=now,x=0,v=0,y=0,u=0,speed=0,vz=0}
+        anim.spring=s
+    end
+    local dt=math.min(0.04,now-s.t)
+    if dt<=0 then return end
+    s.t=now
+    local yaw=math.rad(target.yaw)
+    local speed=anim.vx*math.cos(yaw)+anim.vy*math.sin(yaw)
+    local vz=anim.air and target.vz or 0
+    local function clamp(v,n) return math.max(-n,math.min(n,v)) end
+    s.v=s.v+clamp((s.speed-speed)*0.16,70)
+    s.u=s.u+clamp((s.vz-vz)*0.11,65)
+    s.vz,s.speed=vz,speed
+    if throws.kick and s.kick~=throws.kick and now-throws.kick<0.15 then
+        s.kick=throws.kick
+        s.v,s.u=s.v-180,s.u+100
+    end
+    local stride=math.sin(now*11)*math.min(3,math.abs(speed)*0.008)
+    s.v=s.v+((stride-s.x)*160-9*s.v)*dt
+    s.u=s.u+(-180*s.y-10*s.u)*dt
+    s.x,s.y=clamp(s.x+s.v*dt,18),clamp(s.y+s.u*dt,15)
+    if math.abs(s.x)+math.abs(s.y)<0.03 and math.abs(s.v)+math.abs(s.u)<0.25 then
+        if s.rest then return end
+        s.x,s.y,s.rest=0,0,true
+    else s.rest=false end
+    heldVisual:K2_SetActorRelativeRotation({Pitch=w.rp+s.x,Yaw=w.ry,Roll=w.rr+s.y},false,{},true)
+end
 
 local function set_puppet_velocity(oldX, oldY, newX, newY, teleported)
     if not CFG.sync_animation then return end
@@ -1856,7 +1941,8 @@ local function set_puppet_velocity(oldX, oldY, newX, newY, teleported)
     local speed = math.sqrt(anim.vx * anim.vx + anim.vy * anim.vy)
     if speed < 15 then anim.vx, anim.vy, speed = 0, 0, 0 end   -- standing still -> idle
 
-    pcall(function() puppet.CharacterMovement.Velocity = { X = anim.vx, Y = anim.vy, Z = 0 } end)
+    local ok,err=pcall(airborne,now,teleported)
+    if not ok and not anim.warned then anim.warned=true;log("jump playback: %s",tostring(err)) end
 
     if CFG.debug_anim then
         anim.dbg = anim.dbg + 1
@@ -1890,12 +1976,13 @@ local function update_puppet()
     end)
     update_held_visual()
     play_throw()
+    pcall(swing_held,os.clock())
 end
 
 ---------------------------------------------------------------- held item: what the LOCAL player carries
 -- Sent as  H <S|K> <meshPath> <scale xyz> <attachComponent> <socket> <relative loc xyz> <relative rot pyr>
 -- (S = static mesh, K = skeletal mesh) or  H -  when the hands are empty.
--- v0.7.2: while the hands are empty the only native work is two cheap property reads, four times a second.
+-- v0.7.2: while the hands are empty the only native work is two cheap property reads.
 -- The heavier lookups (find the held actor, its mesh component, the mesh path) run once per pickup, not every
 -- tick, and every one of them is wrapped in a crash breadcrumb (see the top of the held-item section).
 local ACTOR_REF = "ActorRef_30_1628099C45F5C07BEFA560915FF694C4"   -- local-only actor field of the decoration save-info
@@ -1904,7 +1991,7 @@ local SMC, SKC = nil, nil
 local lastIdent, lastDetectAt = nil, 0
 local heldDesc = nil             -- what we last worked out the player is holding (nil = empty hands)
 local heldNeedsDescribe = false
-local heldTries = 0
+local heldTries, heldDescribeAt = 0, 0
 local EMPTY_IDENT = "-|-"
 
 local function find_class(path)
@@ -2040,13 +2127,13 @@ local function send_held(pawn)
     local now = os.clock()
     if now - connectedAt < 4 then return end                 -- let the connection and the snapshot settle first
 
-    -- 1) at most 4x a second: has what is in the hands changed?
-    if now - lastDetectAt >= 0.25 then
+    -- Inspect the item identity independently of position heartbeats.
+    if now - lastDetectAt >= 0.09 then
         lastDetectAt = now
         local ident = step("send:identity", function() return held_identity(pawn) end) or EMPTY_IDENT
         if ident ~= lastIdent then
             lastIdent = ident
-            heldTries = 0
+            heldTries, heldDescribeAt = 0, now
             if ident == EMPTY_IDENT then
                 heldDesc, heldNeedsDescribe = nil, false
             else
@@ -2055,12 +2142,14 @@ local function send_held(pawn)
         end
         -- 2) something new in the hands: work out what it is. The decoration may not be registered the very
         --    moment it is picked up, so retry a few times before giving up.
-        if heldNeedsDescribe then
+        if heldNeedsDescribe and now>=heldDescribeAt then
             local d = describe_held(pawn)
             if d then
                 heldDesc, heldNeedsDescribe = d, false
             else
                 heldTries = heldTries + 1
+                -- Keep the original retry window for slowly registered meshes.
+                heldDescribeAt = now + (heldTries==1 and 0.09 or 0.25)
                 if heldTries >= 8 then heldDesc, heldNeedsDescribe = nil, false end
             end
         end
@@ -2069,7 +2158,7 @@ local function send_held(pawn)
     local d = heldDesc
     local key, line
     if d then
-        key = table.concat({ d.kind, d.mesh, d.attach, d.socket }, "|")
+        key = table.concat({ d.kind, d.mesh, d.attach, d.socket, num(d.sx), num(d.sy), num(d.sz) }, "|")
         line = string.format("H\t%s\t%s\t%.3f\t%.3f\t%.3f\t%s\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f",
             d.kind, d.mesh, d.sx, d.sy, d.sz, d.attach, d.socket, d.lx, d.ly, d.lz, d.rp, d.ry, d.rr)
         if d.palette then
@@ -2131,7 +2220,8 @@ RegisterKeyBind(Key.F9, function() wantHeldDump = true end)   -- executed on the
 local wantResync = false
 RegisterKeyBind(Key.F6, function() wantResync = true end)     -- F6: send every decoration to the other player again
 
-local function send_position()
+local pose = {}
+local function send_position(now)
     if not connected then return end
     local pawn = getPawn()
     if not pawn then return end
@@ -2141,12 +2231,17 @@ local function send_position()
         if CFG.sync_animation then
             local vx, vy, vz = 0, 0, 0
             pcall(function() local v = pawn:GetVelocity(); vx, vy, vz = v.X, v.Y, v.Z end)
-            extra = string.format("\t%.0f\t%.0f\t%.0f", vx, vy, vz)    -- old versions ignore these extra fields
+            local air=math.abs(vz)>60
+            pcall(function() air=pawn.CharacterMovement:IsFalling() end)
+            extra = string.format("\t%.0f\t%.0f\t%.0f\t%d", vx, vy, vz,air and 1 or 0)
         end
-        send(string.format("P\t%.1f\t%.1f\t%.1f\t%.1f%s", l.X, l.Y, l.Z, r.Yaw, extra))
+        local line=string.format("P\t%.1f\t%.1f\t%.1f\t%.1f%s", l.X, l.Y, l.Z, r.Yaw, extra)
+        -- Idle players used to fill the relay with duplicate positions.
+        if line~=pose.line or now>=pose.heartbeat then
+            send(line)
+            pose.line,pose.heartbeat=line,now+0.35
+        end
     end)
-    local ok, e = pcall(send_held, pawn)
-    if not ok then log("send_held error: %s", tostring(e)) end
 end
 
 ---------------------------------------------------------------- inbound
@@ -2178,7 +2273,7 @@ local coats = require("coats")({
 })
 town = require("town")({
     send=send,log=log,split=split_tab,remove=apply_destroy,
-    place=function(f) queue_upsert(f,false) end,
+    place=function(f,live,parentOnMap) queue_upsert(f,false,live,parentOnMap) end,
     same=function(a,b)
         local x,y=split_tab(a),split_tab(b)
         return similar(table.concat(x,"\t",1,19),table.concat(y,"\t",1,19))
@@ -2187,7 +2282,8 @@ town = require("town")({
 })
 campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
-travel.scenes=require("scenes")({world=UEHelpers.GetWorld,controller=UEHelpers.GetPlayerController,valid=isvalid,send=send,log=log})
+travel.dialogue=require("dialogue")({valid=isvalid,send=send,log=log})
+travel.scenes=require("scenes")({asset=findObj,world=UEHelpers.GetWorld,controller=UEHelpers.GetPlayerController,valid=isvalid,send=send,log=log})
 -- Temporary multiplayer testing shortcut. Only queue work from input callbacks.
 do
     local function grant()
@@ -2200,12 +2296,14 @@ do
     end
 end
 function travel.reset()
+    pose={}
     travel.grants=0
     town.leave()
     campaign.travel()
     travel.scenes.reset()
     travel.retry = 0
-    coats.reset()
+    coats.travel()
+    travel.dialogue.reset()
     joinExisting = {}
     progress.reset()
     remove_puppet()
@@ -2258,9 +2356,11 @@ local function handle(line)
                 campaign.travel()
                 travel.scenes.reset()
                 progress.reset()
-                coats.reset()
+                coats.travel()
+                travel.dialogue.reset()
                 heldWanted,heldKey,lastHeldKey,lastIdent = nil,"-","",nil
             else travel.reset() end
+            pose={}
             travel.peer = f[1] or "-"
             log("peer world %s", travel.peer)
         end
@@ -2272,6 +2372,10 @@ local function handle(line)
             return
         end
         if kind=="CAMP2" then
+            if town.ready() and f[1]=="voice" then
+                travel.dialogue.receive(f,travel.map,travel.peer,os.clock())
+                return
+            end
             if town.ready() then travel.scenes.receive(f,town.host(),travel.map,travel.peer,os.clock()) end
             if town.ready() and not pauseProgress then campaign.receive(f,town.host(),travel.map,travel.peer) end
             return
@@ -2280,6 +2384,7 @@ local function handle(line)
         if (CFG.enable_decorations or kind=="TOWN2") and town.receive(line) then return end
     end
     if kind ~= "HELLO" and kind ~= "BYE" and (travel.map == "-" or travel.map ~= travel.peer) then return end
+    if not connected and kind~="HELLO" and kind~="BYE" then return end
     if kind == "COAT" then coats.receive(f); return end
     if kind == "OWN" then
         if not pauseProgress then progress.receive(f[1],f[2]) end
@@ -2292,6 +2397,7 @@ local function handle(line)
     elseif kind == "T" then receive_throw(f)
     elseif kind == "HELLO" then
         reset_throws()
+        coats.reset()
         connected = true; connectedAt = os.clock(); lastHeldKey = ""; lastIdent = nil; log("peer connected")
         travel.role = (f[1]=="host" or f[1]=="join") and f[1] or nil
         town.start(travel.role)
@@ -2301,6 +2407,8 @@ local function handle(line)
         travel.reset()
         send("WORLD\t" .. travel.map)
     elseif kind == "BYE" then
+        travel.dialogue.reset()
+        coats.reset()
         travel.scenes.reset()
         town.start(nil)
         campaign.reset()
@@ -2337,10 +2445,17 @@ local function read_inbox()
         line = line:gsub("\r$", "")
         if line:sub(1, 2) == "P\t" then
             local x, y, z, yaw, rest = line:match("^P\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)(.*)$")
-            if x and connected and travel.map~="-" and travel.map==travel.peer then
+            if tonumber(x) and tonumber(y) and tonumber(z) and tonumber(yaw)
+                and math.max(math.abs(x),math.abs(y),math.abs(z),math.abs(yaw))<1e8
+                and connected and travel.map~="-" and travel.map==travel.peer then
                 target = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw), t = os.clock() }
                 local vx, vy, vz = (rest or ""):match("^\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)")
-                if vx then target.vx, target.vy, target.vz = tonumber(vx), tonumber(vy), tonumber(vz) end
+                if tonumber(vx) and tonumber(vy) and tonumber(vz) and
+                    math.max(math.abs(vx),math.abs(vy),math.abs(vz))<1e5 then
+                    target.vx,target.vy,target.vz=tonumber(vx),tonumber(vy),tonumber(vz)
+                    local air=rest:match("^\t[^\t]+\t[^\t]+\t[^\t]+\t([01])$")
+                    if air then target.air=air=="1" end
+                end
             end
         elseif line ~= "" then
             queue[#queue + 1] = line
@@ -2488,7 +2603,7 @@ on_tick = function()
     local ok, err = pcall(function()
         travel.tick()
         if travel.pollLoading then travel.pollLoading(now) end
-        if tick % 3 == 0 then read_inbox() end
+        if connected or tick % 3 == 0 then read_inbox() end
         for _ = 1, 20 do
             local line = table.remove(queue, 1)
             if not line then break end
@@ -2511,16 +2626,31 @@ on_tick = function()
             progress.testCoin()
         end
         if not pauseProgress and (town.ready() or together) then progress.tick(now) end
-        if tick % 3 == 0 then
-            if together then send_position() end
-            flush_dirty()
+        if together then
+            if now >= (pose.due or 0) then
+                pose.due=now+0.09
+                send_position(now)
+            end
+            if CFG.sync_held_item and CFG.held_send and now-lastDetectAt>=0.09 then
+                local pawn=getPawn()
+                if pawn then
+                    local good,why=pcall(send_held,pawn)
+                    if not good then log("send_held error: %s",tostring(why)) end
+                end
+            end
+            observe_throw()
         end
-        if together then observe_throw() end
+        flush_dirty()
         if town.ready() and CFG.enable_decorations then town.step(held_guid()) end
         process_pending(1)
         verify_placements()
         apply_adjustments()
         if travel.role and town.ready() then
+            local good,why=pcall(travel.dialogue.tick,now,travel.map,town.host(),getPawn(),puppet,together)
+            if not good and travel.dialogueError~=why then
+                travel.dialogueError=why
+                log("dialogue: %s",tostring(why))
+            end
             local ok,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),getPawn(),target,together)
             if ok and hide then
                 if puppet then remove_puppet() end
@@ -2565,4 +2695,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.0.30 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.0.32 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
