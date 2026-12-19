@@ -1,0 +1,184 @@
+-- Relay voice IDs, never conversation actions. Use the local Wwise events,
+-- language and subtitles. Only the speaker's game owns dialogue choices.
+return function(api)
+    local D,state,hooks={},{},{}
+    local radius=1500 -- Unreal centimetres from the NPC
+    local base="/Game/Blueprints/ConversationSystem/CharacterVoiceComponent.CharacterVoiceComponent_C:"
+    local function unwrap(v)
+        local ok,r=pcall(function() return v:get() end)
+        return ok and r or v
+    end
+    local function class(a) return a:GetClass():GetFName():ToString() end
+    local function npc(s)
+        return type(s)=="string" and #s<=64 and s:match("^Character_[%w_]+_C$")
+    end
+    local function line(s)
+        return type(s)=="string" and #s>0 and #s<=128 and s~="None" and s:match("^[%w_ .%-]+$")
+    end
+    local function distance(a,b) return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2 end
+    local function blocked(name)
+        return not state.host and state.key=="TutHome" and name=="Character_Chuck_C"
+    end
+    function D.reset()
+        state={inbox={},recent={},due=0,serial=0,lastInteraction=-100,lastPress=-100}
+    end
+    D.reset()
+    local function emit(speaker,name,now)
+        local talk=state.talk
+        local token=speaker.."\t"..name
+        if now-(state.recent[token] or -100)<0.8 then return end
+        state.recent[token]=now
+        talk.expires=now+12
+        state.serial=state.serial+1
+        api.send(string.format("CAMP2\tvoice\t%s\t%d\t%s\t%s\t%.1f\t%.1f\t%.1f\t%s",
+            state.key,state.serial,talk.name,speaker,talk.X,talk.Y,talk.Z,name))
+    end
+    local function interaction(self,who)
+        if not state.key or state.playing then return end
+        local actor=unwrap(self):GetOwner()
+        local pawn=unwrap(who)
+        if not api.valid(actor) or not api.valid(pawn) or pawn:GetAddress()~=state.pawn then return end
+        local name=class(actor)
+        if not npc(name) or blocked(name) then return end
+        local p=actor:K2_GetActorLocation()
+        state.lastInteraction=os.clock()
+        state.talk={name=name,X=p.X,Y=p.Y,Z=p.Z,expires=state.lastInteraction+12}
+        state.press=nil
+        -- Blueprint post hooks can see a synchronous first line before the
+        -- CharacterInteracted callback which caused it.
+        local first=state.first
+        state.first=nil
+        if first and first.speaker==name and state.lastInteraction-first.at<0.1 then
+            emit(name,first.id,first.at)
+        end
+    end
+    local function speak(self,id)
+        if not state.key or state.playing then return end
+        local actor=unwrap(self):GetOwner()
+        if not api.valid(actor) then return end
+        local now=os.clock()
+        local speaker=class(actor)
+        local talk=state.talk
+        local name=unwrap(id):ToString()
+        if not line(name) then return end
+        if actor:GetAddress()==state.pawn then
+            speaker="Bean"
+        elseif not npc(speaker) or blocked(speaker) then return end
+        -- Exclude greetings, scripted intro and incidental NPC chatter.
+        if not talk or now>talk.expires or (speaker~="Bean" and speaker~=talk.name) then
+            if speaker~="Bean" then state.first={speaker=speaker,id=name,at=now} end
+            return
+        end
+        if speaker~="Bean" then
+            local p=actor:K2_GetActorLocation()
+            if distance(p,talk)>radius^2 then return end
+            talk.X,talk.Y,talk.Z=p.X,p.Y,p.Z
+        end
+        emit(speaker,name,now)
+    end
+    local function bind(name,fn)
+        if hooks[name] then return end
+        hooks[name]=pcall(RegisterHook,base..name,function(...)
+            local ok,err=pcall(fn,...)
+            if not ok and not state.warned then state.warned=true;api.log("voice hook: %s",tostring(err)) end
+        end)
+        if hooks[name] then api.log("hooked %s",name) end
+    end
+    -- Input callbacks only record intent. Normal interaction has first refusal.
+    local function pressed()
+        local now=os.clock()
+        if state.key and not state.host and now-state.lastPress>0.45 then
+            state.press,state.lastPress=now,now
+        end
+    end
+    if Key then
+        pcall(RegisterKeyBind,Key.E,pressed)
+        if Key.GAMEPAD_FACE_BUTTON_LEFT then pcall(RegisterKeyBind,Key.GAMEPAD_FACE_BUTTON_LEFT,pressed) end
+    end
+    local function assist(now,pawn)
+        local at=state.press
+        if not at or now-at<0.12 then return end
+        state.press=nil
+        if now-at>0.5 or now-state.lastInteraction<0.9 or state.host or
+            pawn.CinematicModeEnabled or pawn.InConversation or api.valid(pawn.ActiveStackableWidget) then return end
+        local trigger=pawn.SelectedInteractable
+        if not api.valid(trigger) then trigger=pawn.ClosestInteractable end
+        if not api.valid(trigger) then
+            -- A proxy can occupy the overlap list before the local pawn.
+            -- Recover only a single enabled NPC in actual interaction range.
+            for _,a in ipairs(FindAllOf("BP_CharacterInteractionTrigger_C") or {}) do
+                if api.valid(a) and a.InteractionEnabled==true and
+                    distance(a:K2_GetActorLocation(),pawn:K2_GetActorLocation())<=math.min(tonumber(a.SphereRadius) or 200,250)^2 then
+                    if api.valid(trigger) then return end
+                    trigger=a
+                end
+            end
+        end
+        if not api.valid(trigger) or class(trigger)~="BP_CharacterInteractionTrigger_C" or
+            trigger.InteractionEnabled~=true then return end
+        local actor=trigger:GetAttachParentActor()
+        if not api.valid(actor) or not npc(class(actor)) or blocked(class(actor)) then return end
+        local voice=actor.DialogueComponent
+        if not api.valid(voice) or voice.InConversation or voice.IsSpeaking then return end
+        local reach=tonumber(trigger.SphereRadius) or 250
+        if distance(pawn:K2_GetActorLocation(),trigger:K2_GetActorLocation())>math.min(reach+50,450)^2 then return end
+        -- Same event as BP_CharacterInteractionTrigger.InteractionLogic.
+        voice:CharacterInteracted(pawn)
+    end
+    function D.receive(f,key,peer,now)
+        if key=="-" or key~=peer or f[2]~=key or #f~=9 or not npc(f[4]) or
+            (f[5]~="Bean" and f[5]~=f[4]) or not line(f[9]) then return end
+        local n=tonumber(f[3])
+        if not n or n%1~=0 or n<1 or n>2147483647 or n<=(state.received or 0) then return end
+        local p={X=tonumber(f[6]),Y=tonumber(f[7]),Z=tonumber(f[8])}
+        if not p.X or not p.Y or not p.Z or math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))>1e7 then return end
+        if #state.inbox>=8 then return end
+        state.received=n
+        state.inbox[#state.inbox+1]={key=key,name=f[4],speaker=f[5],at=now,pos=p,id=f[9]}
+    end
+    local function play(event,now,pawn,puppet)
+        if event.key~=state.key or now-event.at>1 or
+            (state.host and state.key=="TutHome" and event.name=="Character_Chuck_C") then return end
+        local token=event.speaker.."\t"..event.id
+        if now-(state.recent[token] or -100)<1 then return end
+        local pos=pawn:K2_GetActorLocation()
+        if distance(pos,event.pos)>radius^2 then return end
+        -- Match only an already loaded NPC. Never look up a network asset path.
+        for _,voice in ipairs(FindAllOf("CharacterVoiceComponent_C") or {}) do
+            if api.valid(voice) then
+                local actor=voice:GetOwner()
+                if api.valid(actor) and class(actor)==event.name then
+                    local p=actor:K2_GetActorLocation()
+                    if distance(p,event.pos)<500^2 and distance(pos,p)<=radius^2 then
+                        local source=voice
+                        if event.speaker=="Bean" then
+                            if not api.valid(puppet) then return end
+                            source=puppet.DialogueComponent
+                        end
+                        if not api.valid(source) or source.IsSpeaking or source.InConversation then return end
+                        state.recent[token]=now
+                        state.playing=true
+                        local ok,err=pcall(function() source:PlayDialogueFromID(FName(event.id)) end)
+                        state.playing=false
+                        if not ok then api.log("voice playback: %s",tostring(err)) end
+                        return
+                    end
+                end
+            end
+        end
+    end
+    function D.tick(now,key,host,pawn,puppet,active)
+        if not active or key=="-" or not api.valid(pawn) then state.key=nil;return end
+        state.key,state.host,state.pawn=key,host,pawn:GetAddress()
+        if now>=state.due then
+            state.due=now+2
+            bind("CharacterInteracted",interaction)
+            bind("PlayDialogueFromID",speak)
+            for k,t in pairs(state.recent) do if now-t>3 then state.recent[k]=nil end end
+        end
+        if state.first and now-state.first.at>=0.1 then state.first=nil end
+        if state.inbox[1] then play(table.remove(state.inbox,1),now,pawn,puppet) end
+        assist(now,pawn)
+    end
+    return D
+end
