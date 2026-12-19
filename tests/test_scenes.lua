@@ -1,7 +1,12 @@
 local make=dofile("MultiplayerMod/scripts/scenes.lua")
 local sent,exits,rate,frame={},0,1,120
 local level={}
-function level:Interactable_DoneInBarn() exits=exits+1 end
+local answers=0
+function level:Interactable_DoneInBarn()
+    exits=exits+1
+    self.DoneDecoratingWidget={}
+end
+function level:PromptAnswered(yes) assert(yes);answers=answers+1 end
 local ready=true
 function FindFirstOf(name)
     if name=="Tutorial_Home_C" and ready then return level end
@@ -21,21 +26,28 @@ local out=pawn(-20264,-10124,7299)
 local target={x=-20264,y=-10124,z=7299,t=1}
 local k="TutHome"
 assert(s.tick(0,k,true,out,nil,true))
-assert(sent["CAMP2\tbarn\tTutHome\toutside"])
+assert(not sent["CAMP2\tbarn\tTutHome\toutside"])
 s.reset()
 local msg={"barn",k,"outside"}
 s.receive(msg,true,k,k,1)
 assert(s.tick(1,k,true,barn,target,true) and exits==0)
 s.receive(msg,false,k,k,1)
+assert(s.tick(1,k,false,barn,target,true) and exits==0)
+-- Only an accepted prompt or departure camera authorizes the transition.
+s.receive({"barn",k,"confirmed"},false,k,k,1)
 assert(s.tick(1,k,false,barn,target,true) and exits==1)
-assert(s.tick(1.3,k,false,barn,target,true) and exits==1)
+assert(answers==0)
+assert(s.tick(1.3,k,false,barn,target,true) and exits==1 and answers==1)
 assert(s.tick(1.45,k,false,out,target,true))
 target.x=target.x+110
 assert(not s.tick(1.5,k,false,out,target,true) and exits==1)
 s.receive({"scene",k,"LS_TestScene","1"},false,k,k,2)
 s.tick(2,k,false,out,target,true)
+assert(rate==1)
+s.receive({"scene","Market","LS_TestScene","1"},false,"Market","Market",2.3)
+s.tick(2.3,"Market",false,out,target,true)
 assert(rate==0.5)
-s.tick(3,k,false,out,target,true)
+s.tick(3.5,"Market",false,out,target,true)
 assert(rate==1)
 s.reset()
 target.t=4
@@ -93,6 +105,7 @@ s.reset()
 current="LS_Unrelated"
 target.t=62
 s.receive({"barn",k,"leaving"},false,k,k,62)
+s.reset() -- travel cancels outstanding requests
 s.tick(64,k,false,barn,target,true)
 assert(exits==3)
 
@@ -101,6 +114,7 @@ local presses=0
 local input={InjectInputVectorForAction=function() presses=presses+1 end}
 function FindFirstOf(name)
     if name=="EnhancedInputLocalPlayerSubsystem" then return input end
+    if name=="Tutorial_Home_C" then return level end
 end
 s=make({controller=function() return pc end,world=function()
     level.GetFullName=function() return "Tutorial_Home_C map" end
@@ -114,13 +128,13 @@ camera(65)
 assert(exits==4 and presses==0)
 camera(66.6)
 camera(68.6)
-assert(exits==4 and presses==1)
+assert(exits==4 and presses==0)
 s.reset()
 camera(70)
 current="LS_01_CamMoveFromBarn"
 camera(70.4)
 camera(72)
-assert(exits==5 and presses==1)
+assert(exits==5 and presses==0)
 
 local door=pawn(10,20,30)
 function door:GetFullName() return "garage" end
@@ -138,7 +152,16 @@ mesh.RelativeLocation={X=0,Y=0,Z=0}
 mesh.RelativeRotation={Pitch=0,Yaw=0,Roll=0}
 local height
 function mesh:K2_SetRelativeLocationAndRotation(p) height=p.Z;self.RelativeLocation=p end
-function FindAllOf(name) if name=="BP_AnimObject_GarageDoor_C" then return {door} end end
+local prompt=pawn(10,20,30)
+function prompt:GetClass() return {GetFName=function() return {ToString=function() return "BP_InteractionTrigger_C" end} end} end
+function prompt:GetFullName() return "door.prompt" end
+prompt.InteractionEnabled=true
+function prompt:ToggleInteractionEnabled(enabled) self.InteractionEnabled=enabled end
+function prompt:TogglePromptVisible(visible) self.visible=visible end
+function FindAllOf(name)
+    if name=="BP_AnimObject_GarageDoor_C" then return {door} end
+    if name=="BP_InteractionTrigger_C" then return {prompt} end
+end
 s=make({controller=function() return pc end,send=function() end,log=print,valid=function(x) return x~=nil end})
 s.receive({"garage",k,"10_20_StaticMesh","0","0","150","0","0","0"},false,k,k,30)
 s.tick(30,k,false,out,target,true)
@@ -180,17 +203,10 @@ guest.tick(32,k,false,out,target,true)
 assert(mesh.RelativeLocation.Z==0 and #requests==1)
 print("garage round trip passed")
 
--- The actor owns the prompt as well as the sliding mesh.
-local prompt=node()
-function prompt:GetClass() return {GetFName=function() return {ToString=function() return "WidgetComponent" end} end} end
-function prompt:GetFullName() return "door.prompt" end
-local visible=true
-function prompt:IsVisible() return visible end
-function prompt:SetVisibility(value) visible=value end
-mesh.AttachChildren=node(prompt).AttachChildren
+-- The prompt lives on a separate trigger beside the moving garage mesh.
 mesh.RelativeLocation.Z=274.3
 host.tick(33,k,true,out,target,true)
-assert(not visible)
+assert(not prompt.InteractionEnabled and prompt.visible==false)
 mesh.RelativeLocation.Z=0
 host.tick(34,k,true,out,target,true)
-assert(visible)
+assert(prompt.InteractionEnabled)
