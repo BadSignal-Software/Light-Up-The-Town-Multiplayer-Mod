@@ -6,6 +6,8 @@ file:close()
 assert(load(src, "@main.lua"))
 local stop = assert(src:find("\ninstall_hooks()\n", 1, true))
 package.loaded.UEHelpers = {}
+package.path = "MultiplayerMod/scripts/?.lua;" .. package.path
+LoopAsync = function() end
 Key = setmetatable({}, { __index = function() return 1 end })
 ModifierKey = {}
 RegisterKeyBind = function() end
@@ -13,6 +15,7 @@ StaticFindObject = function() return nil end
 io.open = function() return nil end  -- disable mod file I/O in the test process
 -- Separate chunk so the cable tests' replacement serializers cannot mask errors.
 local prop_tests = [=[
+travel.map,travel.peer="TutHome","TutHome"
 local function prop_tests()
     local cane = "/Game/Blueprints/Decorations/Props/CandyCane/DS_Prop_CandyCane.DS_Prop_CandyCane"
     local ice = "/Game/Blueprints/Decorations/Props/Icicles/DS_Prop_Icicles.DS_Prop_Icicles"
@@ -179,6 +182,7 @@ prop_tests()
 assert(load(src:sub(1, stop) .. prop_tests, "@prop_sync"))()
 
 local tests = [=[
+travel.map,travel.peer="TutHome","TutHome"
 
 local function cable_tests()
     local id, parent = "1:2:3:4", "5:6:7:8"
@@ -452,6 +456,10 @@ local function shape_tests()
     now=now+0.07;verify_placements()
     handle("BYE")
     assert(not checks[g] and actual[2].Z==40 and bulbs[2].Z==40)
+    -- The next case models live packets again. A disconnected peer's edits
+    -- are intentionally ignored until both clients are in the same level.
+    connected=true
+    travel.map,travel.peer="TutHome","TutHome"
     place_lights(shape);checks[g].thrown=true;step()
     now=now+0.07;verify_placements()
     suppress[g]=now+2

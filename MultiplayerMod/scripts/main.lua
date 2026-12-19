@@ -1,4 +1,4 @@
--- LUTTNet v0.0.33 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.0.34 (lab version + cable-drag fix, left/right hand, F6 resync) - online multiplayer prototype for Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -2430,7 +2430,7 @@ function travel.tick()
         puppet, target, connectedAt = nil, nil, isvalid(puppet) and math.huge or os.clock()
         destroy_held_visual()
     end
-    if connected and key ~= "-" and not travel.ready and (town.ready() or (not travel.role and key == travel.peer))
+    if connected and not travel.opening and key ~= "-" and not travel.ready and (town.ready() or (not travel.role and key == travel.peer))
         and os.clock() - connectedAt >= CFG.puppet_delay and os.clock() >= (travel.retry or 0) then
         travel.retry = os.clock()+1
         travel.ready = snapshot(true,travel.role and key or nil)
@@ -2697,17 +2697,50 @@ on_tick = function()
         if travel.role then town.resend() elseif connected then log("F6: resending all decorations"); pcall(snapshot) else log("F6: not connected") end
     end
     local ok, err = pcall(function()
-        travel.tick()
+        local checkIntro=(travel.role and travel.map=="TutHome") or (travel.loading and travel.loading())
+        local sampled,opening=pcall(travel.scenes.opening,now,checkIntro)
+        travel.opening=sampled and opening
+        if not sampled and travel.introError~=opening then
+            travel.introError=opening
+            log("intro timing: %s",tostring(opening))
+        end
+        -- During the opening the pawn is cinematic. Keep loading, world
+        -- detection and the room handshake running without scanning each frame.
+        if not travel.opening or now>=(travel.nextIntroPoll or 0) then
+            travel.nextIntroPoll=now+0.1
+            travel.tick()
+            if connected or travel.opening or tick % 3 == 0 then read_inbox() end
+        end
         if travel.pollLoading then travel.pollLoading(now) end
-        if connected or tick % 3 == 0 then read_inbox() end
         for _ = 1, 20 do
             local line = table.remove(queue, 1)
             if not line then break end
             local ok2, err2 = pcall(handle, line)
             if not ok2 then log("handle error: %s | %s", tostring(err2), line:sub(1, 80)) end
         end
-        if not connected then return end
+        -- Poll the room and drain packets throughout the intro. Defer the
+        -- initial decoration scan and per-frame avatar work until it ends.
+        if not connected or travel.opening then return end
         local together=travel.map==travel.peer
+        -- A pending decoration rebuild or inventory error must not starve a
+        -- cinematic callback or leave the guest waiting for movement input.
+        local hideProxy=false
+        if travel.role and town.ready() and (travel.ready or travel.map=="TutHome") then
+            local pawn=getPawn()
+            local good,why=pcall(travel.dialogue.tick,now,travel.map,town.host(),pawn,puppet,together)
+            if not good and travel.dialogueError~=why then
+                travel.dialogueError=why
+                log("dialogue: %s",tostring(why))
+            end
+            local success,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),pawn,target,together)
+            if success and hide then
+                hideProxy=true
+                if puppet then remove_puppet() end
+            elseif not success and travel.sceneError~=hide then
+                travel.sceneError=hide
+                log("scene sync: %s",tostring(hide))
+            end
+        end
         if town.ready() and not pauseProgress then
             local settled=travel.ready and not town.busy() and not next(pending) and not next(checks)
             local success,reason=pcall(campaign.tick,now,travel.map,travel.peer,settled,town.host())
@@ -2741,22 +2774,7 @@ on_tick = function()
         process_pending(1)
         verify_placements()
         apply_adjustments()
-        if travel.role and town.ready() then
-            local good,why=pcall(travel.dialogue.tick,now,travel.map,town.host(),getPawn(),puppet,together)
-            if not good and travel.dialogueError~=why then
-                travel.dialogueError=why
-                log("dialogue: %s",tostring(why))
-            end
-            local ok,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),getPawn(),target,together)
-            if ok and hide then
-                if puppet then remove_puppet() end
-                return
-            elseif not ok and travel.sceneError~=hide then
-                travel.sceneError=hide
-                log("scene sync: %s",tostring(hide))
-            end
-        end
-        if not together then return end
+        if hideProxy or not together then return end
         update_puppet()
         if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet,heldVisual) end
     end)
@@ -2773,6 +2791,7 @@ do
             return mgr~=nil and mgr.DecorationsFullyLoaded~=false
         end,function() return connected end)
         travel.notify=rooms.notify
+        travel.loading=function() return rooms.phase=="loading" end
         function rooms.position()
             if not connected or travel.map=="-" or travel.map~=travel.peer or not target
                 or not safeProxy(puppet) or puppet.bHidden then return end
@@ -2792,4 +2811,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 RegisterKeyBind(Key.F8, function() install_hooks() end)
-log("loaded v0.0.33 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")
+log("loaded v0.0.34 (lab: F1/F2, Ctrl+F1/F2, Numpad 1/2, F3/F4 or clone.txt/variant.txt + animation + held item + adjustments sync) on machine %s. Files folder: %s", tostring(os.getenv("COMPUTERNAME") or "?"), BASE ~= "" and BASE or "(game working dir)")

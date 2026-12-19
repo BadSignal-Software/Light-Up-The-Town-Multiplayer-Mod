@@ -1,6 +1,91 @@
 -- Game thread only. Never keep sequence players or pawns across ticks.
 return function(api)
     local S, state = {}, {}
+    local function openingScene(id)
+        return id=="LS_01a_ArrivingHome" or id=="LS_01b_BarnScene"
+    end
+    local function seconds(player)
+        local q=player:GetCurrentTime()
+        return (q.Time.FrameNumber.Value+(tonumber(q.Time.SubFrame) or 0))*q.Rate.Denominator/q.Rate.Numerator
+    end
+    -- These two shots run on each PC before the room handshake can finish.
+    -- Compare picture progress with local elapsed time only. Never chase a
+    -- network timestamp, seek across dialogue events or restart Wwise tracks.
+    local film,nextSample,inOpening=nil,0,false
+    local function restoreRate(player)
+        if film and film.rate and math.abs(player:GetPlayRate()-film.rate)<0.001 then
+            player:SetPlayRate(1)
+        end
+        film=nil
+    end
+    local function checkOpening(player,id,now)
+        local token=player:GetFullName()
+        if film and film.token~=token then film=nil end
+        if film and film.id~=id then restoreRate(player) end
+        local rate=player:GetPlayRate()
+        local t=seconds(player)
+        if math.abs(rate-(film and film.rate or 1))>0.001 then
+            -- Another system has taken control of this player.
+            film=nil
+            return
+        end
+        if not film then
+            film={id=id,token=token,origin=now-t,stamp=now,t=t}
+            api.log("intro timing %s at %.2fs",id,t)
+            return
+        end
+        local elapsed,advanced=now-film.stamp,t-film.t
+        film.stamp,film.t=now,t
+        -- A pause, seek, skip or long loading break starts a new comparison.
+        if advanced<=0 or elapsed>1.5 or math.abs(advanced-elapsed)>0.65 then
+            restoreRate(player)
+            return
+        end
+        local drift=now-film.origin-t
+        if film.rate then
+            if math.abs(drift)<0.035 or (film.rate-1)*drift<=0 or now-film.since>12 then
+                api.log("intro timing %s returned to normal (offset %.3fs)",id,drift)
+                restoreRate(player)
+            end
+        elseif math.abs(drift)<0.095 then
+            film.offset=nil
+        elseif film.offset and drift*film.offset>0 then
+            -- Correct sustained drift gradually. The local clock stays in
+            -- charge across the handshake and ordinary frame jitter is ignored.
+            local speed=drift>0 and 1.04 or 0.96
+            player:SetPlayRate(speed)
+            film.rate,film.since=speed,now
+            api.log("intro timing %s offset %.3fs, rate %.2f",id,drift,speed)
+        else
+            film.offset=drift
+        end
+    end
+    function S.opening(now,enabled)
+        if not enabled and not film then inOpening=false;return false end
+        if enabled and now<nextSample then return inOpening end
+        inOpening=false
+        nextSample=now+0.2
+        local manager=FindFirstOf("BP_CinematicManager_C")
+        local player=api.valid(manager) and manager.CurrentSequencePlayer or nil
+        if not api.valid(player) then film=nil;return false end
+        local seq=player.Sequence
+        if not api.valid(seq) then seq=player:GetSequence() end
+        local id=api.valid(seq) and seq:GetFName():ToString()
+        if not openingScene(id) then
+            if film and film.token==player:GetFullName() then restoreRate(player) end
+            film=nil
+            return false
+        end
+        if not enabled or not player:IsPlaying() then
+            if film and film.token==player:GetFullName() then restoreRate(player) end
+            film=nil
+            return false
+        end
+        checkOpening(player,id,now)
+        inOpening=true
+        state.introUntil=now+0.35
+        return true
+    end
     -- The tutorial uses two separate BP_InteractionTrigger actors. The button
     -- is a plane on the trigger, not a child widget of the sliding mesh.
     local function triggers(visit)
@@ -31,7 +116,7 @@ return function(api)
             if (p.X+20943)^2+(p.Y+10511)^2+(p.Z-7422)^2<90^2 then
                 if guest then
                     if a.InteractionEnabled==true then switch(a,true,true) end
-                elseif state.blocked[a:GetFullName()] and not state.answered then switch(a,false) end
+                elseif state.blocked[a:GetFullName()] and not state.barnCamera then switch(a,false) end
             end
         end) end
         for _,chuck in ipairs(FindAllOf("Character_Chuck_C") or {}) do
@@ -289,51 +374,150 @@ return function(api)
         return (x*x+y*y+z*z < 500^2) or
             ((x+20873.9)^2+(y+10669.3)^2+(z-7297.3)^2 < 24^2)
     end
-    local function finishBarn(now)
-        local level=FindFirstOf("Tutorial_Home_C")
-        if not api.valid(level) then return end
-        if not state.dispatched then
-            state.dispatched=now
-            level:Interactable_DoneInBarn()
-        end
-        -- Only answer the prompt belonging to this level, never inject E.
-        if not state.answered and api.valid(level.DoneDecoratingWidget) then
-            state.answered=true
-            level:PromptAnswered(true)
-            api.log("followed host barn exit")
-        end
-    end
-    -- A distant guest may have no LevelSequencePlayer for this scene yet.
-    -- Use the same manager as Convo_HomeTut_End so its director gets all
-    -- the map, lighting and travel callbacks, without a second NPC choice.
-    local function startEnding(now)
+    -- Both paths use fixed local assets and let the director run its cues.
+    local function startSequence(path,skippable)
         local manager=FindFirstOf("BP_CinematicManager_C")
         if not api.valid(manager) then return end
-        local seq=api.asset("/Game/Sequences/02_HomeTutEnd/LS_HomeTutEnd.LS_HomeTutEnd")
+        local current=manager.CurrentSequencePlayer
+        if api.valid(current) and (current:IsPlaying() or current:IsPaused()) then return end
+        local seq=api.asset(path)
         if not api.valid(seq) then return end
         local settings={
-            Skippable_1_1453A28D4141914AF8FA288EA9D37A66=true,
+            Skippable_1_1453A28D4141914AF8FA288EA9D37A66=skippable,
             StartOffset_4_62BAD84C44065E683F3869A87706E1FE=0,
             PlayRate_8_E869A6A54C6524AA0D4ACB9884D5BA09=1
         }
         local player=manager:PlayCinematicSequence(seq,settings,false,false,{})
         if api.valid(player) then
             if not player:IsPlaying() and not player:IsPaused() then player:Play() end
+            return player:IsPlaying()
+        end
+    end
+    local function startEnding(now)
+        if startSequence("/Game/Sequences/02_HomeTutEnd/LS_HomeTutEnd.LS_HomeTutEnd",true) then
             state.started.LS_HomeTutEnd=true
             state.ending=true
             follow("LS_HomeTutEnd",now)
             api.log("started host tutorial ending through cinematic manager")
         end
     end
+    local function barnSignal(stage,now)
+        if state.walked or state.ending then return end
+        if not state.authorized then api.log("host confirmed barn exit (%s)",stage) end
+        state.authorized=true
+        if stage~="confirmed" then state.hostCamera=state.hostCamera or now end
+        if stage=="walk" then state.hostWalk=state.hostWalk or now end
+    end
+    local function confirmBarn(level,now)
+        if not state.dispatched then
+            level:Interactable_DoneInBarn()
+            state.dispatched=now
+            return -- let CommonUI finish pushing the prompt before popping it
+        end
+        local prompt=level.DoneDecoratingWidget
+        if not api.valid(prompt) then
+            -- The level may still be waiting for the last tutorial response.
+            if now-state.dispatched>2 and not state.reopened then
+                state.reopened=true
+                state.dispatched=nil
+            end
+            return
+        end
+        level:PromptAnswered(true)
+        state.answered=now
+        api.log("followed host barn exit")
+    end
+    local function menuWidget()
+        -- Same stack as BP_HolidayCharacter.GetValidStackableWidgetExists.
+        local ui=FindFirstOf("BP_UI_Manager_C")
+        if not api.valid(ui) or not api.valid(ui.UI_Base) then return end
+        local stack=ui.UI_Base.UI_StackBase_Menu
+        if api.valid(stack) then return stack.ActiveStackableWidget end
+    end
+    local function guestBarn(now,pawn)
+        if not state.authorized or state.ending or state.walked or now<(state.introUntil or 0)
+            or now<(state.barnCheck or 0) then return end
+        state.barnCheck=now+0.12
+        local p=pawn:K2_GetActorLocation()
+        if p.Z<=7200 then return end
+        if not locked(p.X,p.Y,p.Z) then
+            if state.barnCamera or state.hostWalk then
+                state.walked=true
+                api.send("CAMP2\tbarn\tTutHome\twalking")
+            end
+            return
+        end
+        local level=FindFirstOf("Tutorial_Home_C")
+        local widget=menuWidget()
+        if api.valid(widget) and api.valid(level) then
+            local tutorial=level["As UI Tut All"]
+            if api.valid(tutorial) and widget:GetFullName()==tutorial:GetFullName() then widget=nil end
+        end
+        if api.valid(widget) then
+            local prompt=api.valid(level) and level.DoneDecoratingWidget or nil
+            if not api.valid(prompt) or widget:GetFullName()~=prompt:GetFullName() then return end
+            -- Only clear our own tutorial modal if it survived confirmation.
+            if state.answered and now-state.answered>1 and not state.removed then
+                state.removed=true
+                prompt:RemoveSelfWidgetFromStack()
+                return
+            end
+        end
+        state.barnReady=state.barnReady or now
+        if not state.answered and not state.barnCamera and now-state.barnReady<5 then
+            if api.valid(level) then confirmBarn(level,now) end
+            return
+        end
+        if not state.hostCamera then return end
+        -- The game's StartWalking audio marker can be missed. A successful
+        -- prompt call is not evidence that the exit camera actually played.
+        local since=now-math.max(state.answered or state.barnReady,state.hostCamera)
+        if not state.barnCamera and since>=3 and (state.cameraAttempts or 0)<2
+            and now>=(state.cameraRetry or 0) then
+            state.cameraAttempts=(state.cameraAttempts or 0)+1
+            state.cameraRetry=now+2
+            if startSequence("/Game/Sequences/01_BarnTutorial/LS_01_CamMoveFromBarn.LS_01_CamMoveFromBarn",false) then
+                state.barnCamera=now
+                api.log("recovered missing barn departure camera")
+            end
+            return
+        end
+        if not state.hostWalk or api.valid(widget) then return end
+        local voice=pawn.DialogueComponent
+        if api.valid(voice) and voice.InConversation then return end
+        -- Do not skip the guest's own shot when the host loaded faster.
+        if state.barnCamera then
+            if now-state.barnCamera<10 or now<(state.departing or 0) then return end
+        elseif since<14 then return end
+        if pawn.CanMove==true then
+            state.walked=true
+        elseif pawn.CanMove==false then
+            if not state.walkCue then
+                state.walkCue=now
+                -- This is the director's normal transition to the Walk prompt.
+                if api.valid(level) then
+                    level:SendMessage("OutOfBarnCamMoveDone")
+                    api.log("replayed missed barn walk cue")
+                end
+            elseif now-state.walkCue>=1 and not state.unblocked and pawn["Cinematic Mode"]~=true then
+                pawn:SetMovementEnabled(true)
+                state.unblocked=true
+                api.log("restored barn movement after missed walk cue")
+            end
+        end
+        if state.walked then api.send("CAMP2\tbarn\tTutHome\twalking") end
+    end
     function S.receive(f,host,key,peer,now)
         if key=="-" or key~=peer or key~=f[2] then return end
         if f[1]=="firstmap" and key=="TutHome" and not host and #f==3 then
             if f[3]=="open" or f[3]=="Suburb01" then state.map.open=true end
             if f[3]=="Suburb01" then state.map.select=true end
-        elseif f[1]=="barn" and key=="TutHome" and not host and f[3]=="leaving" then
-            if not state.authorized then api.log("host authorized barn departure via %s",f[3]) end
-            state.authorized=true
-            state.exitUntil=now+12
+        elseif f[1]=="barn" and key=="TutHome" and #f==3 then
+            if host and f[3]=="walking" and state.barnCamera then
+                state.walkAck=true
+            elseif not host and (f[3]=="confirmed" or f[3]=="leaving" or f[3]=="walk") then
+                barnSignal(f[3],now)
+            end
         elseif f[1]=="garage" and key=="TutHome" and f[3] and #f[3]<64 and f[3]:match("^%-?%d+_%-?%d+_StaticMesh$") then
             local v={}
             for i=1,6 do
@@ -347,8 +531,7 @@ return function(api)
             if t and t>=-0.25 and t<7200 then
                 state.clocks[f[3]]={time=t,at=now}
                 if not host and key=="TutHome" and (f[3]=="LS_01_CamMoveFromBarn" or f[3]=="LS_01_ReturnCamToPlayer") then
-                    if not state.authorized then api.log("host authorized barn departure via camera") end
-                    state.authorized,state.exitUntil=true,now+12
+                    barnSignal(f[3]=="LS_01_ReturnCamToPlayer" and "walk" or "leaving",now)
                 end
             end
         end
@@ -384,17 +567,14 @@ return function(api)
             elseif id=="LS_01_CamMoveFromBarn" or id=="LS_01_ReturnCamToPlayer" then
                 state.departing=now+0.45
                 if not state.barnCamera then
-                    state.barnCamera=true
+                    state.barnCamera=now
                     api.log("barn departure camera started: %s",id)
                 end
-            elseif id=="LS_01a_ArrivingHome" or id=="LS_01b_BarnScene" then
+            elseif openingScene(id) then
                 state.introUntil=now+0.35
+                return
             end
-            -- The opening films start during loading, before both players
-            -- have connected. No remote action depends on their timecodes.
-            if id=="LS_01a_ArrivingHome" or id=="LS_01b_BarnScene" then return end
-            local q=player:GetCurrentTime()
-            local t=q.Time.FrameNumber.Value*q.Rate.Denominator/q.Rate.Numerator
+            local t=seconds(player)
             api.send(string.format("CAMP2\tscene\t%s\t%s\t%.3f",key,id,t))
             local other=state.clocks[id]
             -- Tutorial music and dialogue use Wwise's real-time clock. A late
@@ -446,9 +626,13 @@ return function(api)
             if camera and now-camera.at<0.55 then state.revealed=false
             elseif not here and not there and not overlap and now>=(state.departing or 0) then state.revealed=true end
             hide=not state.revealed
-            if host and state.barnCamera and now>=state.due and
-                (now<(state.departing or 0) or (there and target and not here and state.refresh)) then
-                api.send("CAMP2\tbarn\tTutHome\tleaving")
+            if host and state.barnCamera and not state.walkAck and not state.ending and now>=state.due then
+                if not here or (pawn.CanMove==true and now-state.barnCamera>=8) then state.hostWalk=true end
+                local stage=state.hostWalk and "walk" or "leaving"
+                if stage~=state.lastStage or (there and state.refresh) then
+                    api.send("CAMP2\tbarn\tTutHome\t"..stage)
+                    state.lastStage=stage
+                end
             end
         end
         if now>=state.due then
@@ -468,13 +652,11 @@ return function(api)
                 state.retry=now+1
                 local ok,err=pcall(startEnding,now)
                 if not ok and not state.endError then state.endError=true;api.log("tutorial ending: %s",tostring(err)) end
-            elseif not state.barnCamera and state.authorized and not state.answered and
-                now<state.exitUntil and now>=(state.introUntil or 0) and now>=state.retry then
-                local p=pawn:K2_GetActorLocation()
-                if p.Z>7200 and locked(p.X,p.Y,p.Z) then
-                    state.retry=now+0.25
-                    local ok,err=pcall(finishBarn,now)
-                    if not ok and not state.barnError then state.barnError=true;api.log("barn departure: %s",tostring(err)) end
+            elseif state.authorized and not state.ending and not state.walked then
+                local ok,err=pcall(guestBarn,now,pawn)
+                if not ok and state.barnError~=tostring(err) then
+                    state.barnError=tostring(err)
+                    api.log("barn departure: %s",state.barnError)
                 end
             end
         end

@@ -61,6 +61,14 @@ return function(api)
         local talk=state.talk
         local name=unwrap(id):ToString()
         if not line(name) then return end
+        -- This line is started by the tutorial's *accepted* Done answer.
+        -- Start the peer's native dialogue now, before the walking marker.
+        if state.host and state.key=="TutHome" and speaker=="Character_Chuck_C" and
+            name:lower()=="seq01_chuck_wowbean" and not state.doneSent then
+            state.doneSent=true
+            api.send("CAMP2\tbarn\tTutHome\tconfirmed")
+            return
+        end
         if state.key=="TutHome" and (name=="02_HTEnd_Bean_Full" or name=="02_HTEnd_Chuck_Full") then
             state.ending[name]=true
         end
@@ -102,8 +110,10 @@ return function(api)
         local at=state.press
         if not at or now-at<0.12 then return end
         state.press=nil
-        if now-at>0.5 or now-state.lastInteraction<0.9 or state.host or
-            pawn.CinematicModeEnabled or pawn.InConversation or api.valid(pawn.ActiveStackableWidget) then return end
+        if now-at>0.5 or now-state.lastInteraction<0.9 or state.host or pawn["Cinematic Mode"]==true then return end
+        local playerVoice=pawn.DialogueComponent
+        if api.valid(playerVoice) and playerVoice.InConversation then return end
+        if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
         local trigger=pawn.SelectedInteractable
         if not api.valid(trigger) then trigger=pawn.ClosestInteractable end
         if not api.valid(trigger) then
