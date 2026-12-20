@@ -28,7 +28,7 @@ io.open=function(p,mode)
             files[p]=(mode=="ab" and files[p] or "")..table.concat({...})
             return true
         end,
-        close=function() end
+        close=function() return true end
     }
 end
 local dir="C:/Test Mod/"
@@ -54,7 +54,14 @@ r.poll()
 local root=(os.getenv("LOCALAPPDATA") or "").."/LightUpTheTown/Saved/SaveGames/LUTTSlots/"
 assert(files[dir.."room.live"]==id.."\tmenu\n")
 assert(files[root.."room.request"]:match(" restore "..world.." 0\tnew$"))
-files[root.."room.reply"]=assert(files[root.."room.request"]:match("^%d+ (%d+)")).." ok"
+local restoreNonce=assert(files[root.."room.request"]:match("^%d+ (%d+)"))
+files[root.."room.request"]=nil
+files[root.."room.reply"]="old ok"
+now=now+16
+files[dir.."room.beat"]=id.."\t16000"
+r.poll()
+assert(not files[dir.."room.command"] and not files[root.."room.request"])
+files[root.."room.reply"]=restoreNonce.." ok"
 r.poll()
 now=now+1;r.poll()
 assert(files[dir.."room.live"]==id.."\topened\t"..world.."\n")
@@ -62,11 +69,23 @@ loaded=true
 now=now+1;r.poll()
 assert(files[dir.."room.live"]==id.."\tplay\t"..world.."\n")
 assert(r.phase=="playing" and r.peer=="H" and r.ticket=="token" and r.remotePing=="6")
+r.onTitle=true
+loaded=false
+now=now+1;r.poll()
+assert(not files[root.."room.request"],"brief loading screen triggered a leave")
+r.onTitle=false
+loaded=true
+now=now+1;r.poll()
 assert(r.command("EXIT") and launches==1)
 assert(files[dir.."room.command"]==id.."\tEXIT\ttoken\n")
 now=now+30
 r.poll()
 assert(r.phase=="idle" and files[dir.."luttnet_in.txt"]=="BYE\n")
+local flush=assert(files[root.."room.request"])
+assert(flush:match(" flush "..world.." 0$"))
+files[root.."room.reply"]=flush:match("^%d+ (%d+)").." ok"
+files[root.."room.request"]=nil
+r.poll()
 
 -- Simulate widget disposal, menu changes and clicks on both canvas and overlay roots.
 local widgets, keys, loop, hover, clock, mode={}, {}, nil, nil, 20, "W_MainMenu_C"
@@ -80,7 +99,8 @@ local function widget()
     function w:GetFullName() return "Widget "..id end
     function w:GetFName() return {ToString=function() return id end} end
     function w:IsA(cls) return cls=="/Script/UMG.CanvasPanel" and mode=="W_MainMenu_C" or cls=="/Script/UMG.Overlay" and mode=="Widget_Pause_C" end
-    function w:GetVisibility() return 0 end
+    function w:GetVisibility() return self.visibility or 0 end
+    function w:SetVisibility(v) self.visibility=v end
     function w:IsActivated() return true end
     function w:IsHovered()
         if hover=="@bin" and self.child and not self.child.caption then return true end
@@ -117,6 +137,7 @@ step("multiplayer")
 step("Host game")
 step("Show nametags   on")
 assert(not r.tags)
+assert(not rooms(dir,error,function() end,function() end).tags,"nametag choice lost")
 unavailable=true
 step("Choose save")
 unavailable=false

@@ -158,6 +158,9 @@ return function(api)
     local function play(event,now,pawn,puppet)
         if event.key~=state.key or now-event.at>1 or
             (state.host and event.name=="Character_Chuck_C") then return end
+        -- Don't play an old Done prompt over an ending already underway.
+        if event.name=="Character_Chuck_C" and (state.ending["02_HTEnd_Bean_Full"]
+            or state.ending["02_HTEnd_Chuck_Full"]) then return end
         local token=event.speaker.."\t"..event.id
         if now-(state.recent[token] or -100)<1 then return end
         local pos=pawn:K2_GetActorLocation()
@@ -216,7 +219,22 @@ return function(api)
             for k,t in pairs(state.recent) do if now-t>3 then state.recent[k]=nil end end
         end
         if state.first and now-state.first.at>=0.1 then state.first=nil end
-        if state.inbox[1] then play(table.remove(state.inbox,1),now,pawn,puppet) end
+        if state.inbox[1] then
+            local event=table.remove(state.inbox,1)
+            if api.defer then
+                local session=state
+                api.defer(function()
+                    if session~=state or state.key~=event.key then return end
+                    local ok,err=pcall(function()
+                        local player,proxy=api.actors()
+                        if api.valid(player) and player:GetAddress()==state.pawn then
+                            play(event,os.clock(),player,proxy)
+                        end
+                    end)
+                    if not ok then api.log("voice playback: %s",tostring(err)) end
+                end)
+            else play(event,now,pawn,puppet) end
+        end
         assist(now,pawn)
     end
     return D

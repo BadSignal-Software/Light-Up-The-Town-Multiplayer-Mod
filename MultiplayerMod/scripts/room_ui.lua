@@ -207,7 +207,7 @@ return function(R,log)
             local r=rows[index]
             if not r then
                 local parent=new(c,"VerticalBox")
-                add(col,parent,0,5,2)
+                add(col,parent,0,6,2)
                 r={parent=path(parent)}
                 rows[index]=r
             end
@@ -248,10 +248,10 @@ return function(R,log)
             x,y=x or lilac,y or mint
             local e=row(bin and "slot" or "pair",function()
                 local h=new(c,"HorizontalBox")
-                local left,l=action(c,a,x,bin and 407 or 230)
-                local right,r=action(c,b,y,bin and 55 or 230)
-                add(h,left,bin and 3 or 6,0)
-                add(h,right,bin and 3 or 6,0)
+                local left,l=action(c,a,x,bin and 402 or 229)
+                local right,r=action(c,b,y,bin and 56 or 229)
+                add(h,left,8,0)
+                add(h,right,8,0)
                 return h,{left=l,right=r}
             end)
             bind(e.left,a,x,fa)
@@ -384,12 +384,14 @@ return function(R,log)
             elseif screen=="kick" or screen=="ban" then
                 local ban=screen=="ban"
                 line(ban and "Block this network for this room?" or "Remove this player?",17)
-                pair("Back","Confirm",back,function() R.command(ban and "BAN" or "KICK");back() end,lilac,coral)
+                pair("Cancel",ban and "Ban player" or "Remove player",back,function() R.command(ban and "BAN" or "KICK");back() end,lilac,coral)
             elseif screen=="leave" or screen=="end" then
                 local close=screen=="end"
                 line(close and "End the room for everyone?" or
                     (host and R.phase=="playing" and "Your friend will become host." or "Leave this room?"),18)
-                pair("Back","Save and leave",back,function()
+                local confirm=close and "End room" or "Leave room"
+                if pauseMenu then confirm=close and "Save and end" or "Save and leave" end
+                pair("Cancel",confirm,back,function()
                     if pauseMenu then
                         local live=find("Widget_Pause_C")
                         if not live or live.id~=menu then return end
@@ -405,14 +407,14 @@ return function(R,log)
             else
                 tags()
                 if host and (R.phase=="room" or R.phase=="lobby") then
-                    big(R.phase=="room" and "Start solo" or "Start game",mint,cmd("GO"))
+                    big(R.phase=="room" and "Start without guest" or "Start game",mint,cmd("GO"))
                 end
                 if host and R.phase~="connecting" and R.phase~="retry" then
                     visibility()
                     if R.peer~="-" and R.phase~="ask" then
-                        pair("Kick","Ban",function() change("kick") end,function() change("ban") end,honey,coral)
+                        pair("Remove player","Ban player",function() change("kick") end,function() change("ban") end,coral,coral)
                     end
-                    pair("Leave room","Disband",function() change("leave") end,function() change("end") end,lilac,coral)
+                    pair("Leave room","End room",function() change("leave") end,function() change("end") end,lilac,coral)
                 else big("Leave room",coral,function() change("leave") end) end
             end
         end
@@ -420,7 +422,6 @@ return function(R,log)
         for i=index+1,#rows do resolve(rows[i].parent):SetVisibility(1) end
         shade:SetVisibility(0)
         revision=R.revision
-        if screen~=lastPage then log("multiplayer page %s (%s)",screen,R.phase) end
         lastPage=screen
     end
     local function refresh(c)
@@ -460,19 +461,43 @@ return function(R,log)
         if badge then badge.Slot:SetPosition(p) end
     end
     local loading=false
+    local hiddenMods
     local function render()
         R.poll()
-        if R.phase=="loading" then
+        if R.loadingSave() then
             if not loading then
                 loading=true
+                if R.onTitle then
+                    local c=find("W_MainMenu_C")
+                    if c and c.id==menu then
+                        local ok,w=pcall(N.mods,c)
+                        if ok and valid(w) and visible(w) then
+                            hiddenMods={id=path(w),menu=menu,visibility=w:GetVisibility()}
+                            w:SetVisibility(1)
+                        end
+                    end
+                end
                 R.onTitle=false
                 clear()
+                remove(panel)
+                remove(button)
+                remove(toast)
+                remove(tag)
+                panel,column,rows,menu,button=nil,nil,{},nil,nil
+                toast,toastHost,toastMsg,tag,tagHost=nil,nil,nil,nil,nil
                 source=nil
             end
             return
         end
         loading=false
         local c=find("Widget_Pause_C") or find("W_MainMenu_C")
+        if hiddenMods and c and not c.pause then
+            if c.id==hiddenMods.menu then
+                local w=resolve(hiddenMods.id)
+                if w and w:GetVisibility()==1 then w:SetVisibility(hiddenMods.visibility) end
+            end
+            hiddenMods=nil
+        end
         R.onTitle=c and not c.pause
         source=nil
         if R.onTitle and valid(c.host.button_new) then source=path(c.host.button_new) end
@@ -596,7 +621,7 @@ return function(R,log)
         if now<nextLoadPoll then return end
         nextLoadPoll=now+0.4
         safe(R.poll)
-        if R.phase~="loading" then
+        if not R.loadingSave() then
             loading=false
             scanAt=0
         end

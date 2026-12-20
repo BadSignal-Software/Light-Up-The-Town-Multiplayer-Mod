@@ -117,24 +117,14 @@ return function(api)
     local function hide(coins)
         for _,a in ipairs(FindAllOf("BP_Coin_C") or {}) do
             if api.valid(a) then
-                local id=a.CoinGUID and api.guid(a.CoinGUID)
+                local guid=a.CoinGUID or a.CoinID
+                local id=guid and api.guid(guid)
                 if id and coins[id] and not a.bHidden then
                     a:SetActorEnableCollision(false)
                     a:SetActorHiddenInGame(true)
                 end
             end
         end
-    end
-    local function describe(obj, label)
-        if warned[label] then return end
-        warned[label] = true
-        obj:GetClass():ForEachProperty(function(pr)
-            local n = pr:GetFName():ToString()
-            local k = n:lower()
-            if k:find("cloth") or k:find("owned") or k:find("unlock") or k:find("coin") or k:find("guid") then
-                api.log("progress schema %s.%s %s",label,n,pr:GetClass():GetFName():ToString())
-            end
-        end)
     end
     -- A save write does not run the local shop's UI update. Resolve only
     -- named, parameterless refresh methods, never purchase/equip handlers.
@@ -146,13 +136,12 @@ return function(api)
         if not api.valid(widget) or not widget:IsVisible() then return end
         local key = api.path(widget)
         if job.done[key] then return end
-        local methods, candidates = {}, {}
+        local methods = {}
         widget:GetClass():ForEachFunction(function(fn)
             local name = fn:GetFName():ToString()
             local normalized = name:lower():gsub("[ _]","")
             if normalized:find("refresh") or normalized:find("inventory") or
                normalized:find("owned") or normalized:find("populate") then
-                candidates[#candidates+1]=name
                 local empty = true
                 fn:ForEachProperty(function() empty=false; return true end)
                 if empty then methods[normalized]=name end
@@ -170,7 +159,6 @@ return function(api)
                 return
             end
         end
-        api.log("purchase panel %s candidates [%s]",class,table.concat(candidates,", "))
     end
 
     local function refreshPurchases()
@@ -195,7 +183,6 @@ return function(api)
         if not api.valid(gi) then return end
         local save = gi.CurrentUserSave
         if not api.valid(save) then return end
-        pcall(describe, save, "Save_User")
         if next(refresh) then refreshPurchases() end
         -- Re-advertise ownership after staggered joins or a delayed save load.
         if now>=resendAt then

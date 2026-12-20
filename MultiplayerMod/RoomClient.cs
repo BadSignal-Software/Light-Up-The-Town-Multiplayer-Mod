@@ -26,7 +26,38 @@ public sealed class RoomClient
     bool playing, loaded, launched, staging, resumeLive;
     bool fresh, opened, sentCheckpoint, mounted, peerMounted, transportReady;
     string checkpoint="-";
-    long stageDeadline;
+    long stageDeadline, nextCheckpoint, checkpointDeadline;
+    Process game;
+
+    // A crashed game stops updating room.live. Detect its process exit
+    // separately so slow disk loads don't need a short heartbeat timeout.
+    static Process RunningGame(string root)
+    {
+        string path=Path.GetFullPath(Path.Combine(root,@"..\..\..\LightUpTheTown-Win64-Shipping.exe"));
+        foreach(Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path))) {
+            try {
+                if(String.Equals(p.MainModule.FileName,path,StringComparison.OrdinalIgnoreCase)) return p;
+            } catch(System.ComponentModel.Win32Exception) { }
+              catch(InvalidOperationException) { }
+            p.Dispose();
+        }
+        return null;
+    }
+
+    static void WritePipe(string file,string data,bool append)
+    {
+        for(int i=0;;i++) {
+            try {
+                if(append) File.AppendAllText(file,data,Utf8);
+                else File.WriteAllText(file,data,Utf8);
+                return;
+            } catch(IOException ex) {
+                // Retry a sharing violation on open only, never a partial write.
+                if((ex.HResult & 0xffff)!=32 || i>=5) throw;
+                Thread.Sleep(10);
+            }
+        }
+    }
 
     string HostCheckpoint()
     {
@@ -36,14 +67,14 @@ public sealed class RoomClient
         long stamp;
         if(parts.Length!=3 || parts[1]!=world || !long.TryParse(parts[0],out stamp) ||
            Math.Abs((DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds-stamp)>(resumeLive?6:180) ||
-           parts[2].Length>16000) throw new IOException("No current checkpoint");
+           !Regex.IsMatch(parts[2],@"\A[a-zA-Z0-9_,. |\-]{1,16000}\z")) throw new IOException("No current checkpoint");
         return parts[2];
     }
 
     void BeginPlay()
     {
-        File.WriteAllText(Outbox,"",Utf8);
-        File.WriteAllText(Inbox,"HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n",Utf8);
+        WritePipe(Outbox,"",false);
+        WritePipe(Inbox,"HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n",false);
         offset=0; playing=true; staging=false; phase="playing"; retries=0; Notify("playing");
     }
     string world="-", visibility="private";
@@ -92,12 +123,15 @@ public sealed class RoomClient
         } catch(IOException) { } // Lua may have the old file open briefly.
     }
 
-    static void Backup()
+    void Backup()
     {
         string saved=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                   "LightUpTheTown","Saved");
         string[] paths=Directory.GetFiles(Path.Combine(saved,"SaveGames"),"*.sav");
-        if(paths.Length==0) throw new IOException("Missing saves");
+        if(paths.Length==0) {
+            if(checkpoint=="new" || (role=="host" && fresh && !resumeLive)) return;
+            throw new IOException("Missing saves");
+        }
         string dir=Path.Combine(saved,"LUTTNet-backup-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")
                                 +"-"+Guid.NewGuid().ToString("N").Substring(0,8));
         Directory.CreateDirectory(dir);
@@ -115,8 +149,11 @@ public sealed class RoomClient
     void EndPlay()
     {
         if(playing) {
-            File.AppendAllText(Inbox,"BYE\n",Utf8);
             playing=false;
+            // The socket has stopped forwarding. Don't retain a session's
+            // traffic or let an old HELLO and queued edits survive a rejoin.
+            try { WritePipe(Inbox,"BYE\n",false); WritePipe(Outbox,"",false); }
+            catch(IOException) { Notify("offline"); }
         }
         staging=false; checkpoint="-";
         transportReady=sentCheckpoint=mounted=peerMounted=false;
@@ -162,7 +199,7 @@ public sealed class RoomClient
 
     void Lost()
     {
-        bool wasPlaying=playing || staging;
+        bool wasPlaying=playing || staging || launched || phase=="loading";
         Disconnect();
         if(role=="-" || role=="list" || wasPlaying || ++retries>3) {Finish("offline");return;}
         phase="retry"; retryAt=Now+retries*2000;
@@ -247,7 +284,8 @@ public sealed class RoomClient
         case "PAIR":
             resumeLive=launched;
             transportReady=sentCheckpoint=mounted=peerMounted=false;
-            stageDeadline=Now+120000;
+            stageDeadline=Now+180000;
+            nextCheckpoint=checkpointDeadline=0;
             launched=role=="host";
             checkpoint="-";
             peer=f[1]; ticket=f[2]; phase="loading"; Notify("paired");break;
@@ -274,7 +312,7 @@ public sealed class RoomClient
                        !Regex.IsMatch(row,@"^(WORLD|TOWN2|CAMP2|P|H|T|ACK|COAT|OWN|BEGIN2|ROW2|END2|EDIT2|REQUEST2)\t"))
                         throw new IOException();
                 }
-                File.AppendAllText(Inbox,f[2]+"\n",Utf8);
+                WritePipe(Inbox,f[2]+"\n",true);
             }
             break;
         case "PONG":
@@ -354,10 +392,17 @@ public sealed class RoomClient
         if(!staging) return;
         if(role=="host" && !sentCheckpoint) {
             bool startFresh=fresh && !resumeLive;
-            if(!startFresh && !opened) return;
+            if(!startFresh && (!opened || Now<nextCheckpoint)) return;
             string progress;
             try {progress=startFresh?"new":HostCheckpoint();}
-            catch(IOException) {Finish("checkpoint");return;}
+            catch(IOException) {
+                // Save Manager publishes its export independently of room.live.
+                // Never substitute a fresh game for a missing or stale save.
+                if(checkpointDeadline==0) checkpointDeadline=Now+15000;
+                nextCheckpoint=Now+250;
+                if(Now>=checkpointDeadline) Finish("checkpoint");
+                return;
+            }
             Send("DATA\t"+ticket+"\tCAMP2\tcheckpoint\t"+progress);
             sentCheckpoint=true;
         }
@@ -382,7 +427,9 @@ public sealed class RoomClient
             while(true) {
                 if(Now>=nextLive) {
                     nextLive=Now+500;
-                    if((DateTime.UtcNow-File.GetLastWriteTimeUtc(Live)).TotalSeconds>90) break;
+                    if(game!=null && game.HasExited) break;
+                    int limit=phase=="loading" || (launched && !loaded) ? 180 : launched ? 60 : 15;
+                    if((DateTime.UtcNow-File.GetLastWriteTimeUtc(Live)).TotalSeconds>limit) break;
                     string live=Read(Live);
                     if(live!="" && live.Split('\t')[0]!=instance) break;
                     loaded=world!="-" && live==instance+"\tplay\t"+world;
@@ -413,6 +460,7 @@ public sealed class RoomClient
                 Thread.Sleep(100);
             }
         }
-        using(guard) new RoomClient().Loop();
+        using(guard)
+        using(Process game=RunningGame(root)) new RoomClient { game=game }.Loop();
     }
 }

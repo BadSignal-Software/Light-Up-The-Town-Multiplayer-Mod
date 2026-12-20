@@ -375,6 +375,7 @@ return function(api)
             ((x+20873.9)^2+(y+10669.3)^2+(z-7297.3)^2 < 24^2)
     end
     -- Both paths use fixed local assets and let the director run its cues.
+    local endingPath="/Game/Sequences/02_HomeTutEnd/LS_HomeTutEnd.LS_HomeTutEnd"
     local function startSequence(path,skippable)
         local manager=FindFirstOf("BP_CinematicManager_C")
         if not api.valid(manager) then return end
@@ -387,19 +388,52 @@ return function(api)
             StartOffset_4_62BAD84C44065E683F3869A87706E1FE=0,
             PlayRate_8_E869A6A54C6524AA0D4ACB9884D5BA09=1
         }
+        -- The manager owns the tutorial ending, including its camera cuts.
+        -- A returned player can still be initialising. Never call Play twice.
+        if path==endingPath then
+            state.endRequested=os.clock()
+            state.endAttempts=(state.endAttempts or 0)+1
+            api.log("requesting guest tutorial ending")
+        end
         local player=manager:PlayCinematicSequence(seq,settings,false,false,{})
+        if path==endingPath then return end
         if api.valid(player) then
             if not player:IsPlaying() and not player:IsPaused() then player:Play() end
             return player:IsPlaying()
         end
     end
-    local function startEnding(now)
-        if startSequence("/Game/Sequences/02_HomeTutEnd/LS_HomeTutEnd.LS_HomeTutEnd",true) then
-            state.started.LS_HomeTutEnd=true
-            state.ending=true
-            follow("LS_HomeTutEnd",now)
-            api.log("started host tutorial ending through cinematic manager")
+    -- Leave DecorationManager.ReceiveTick before entering a cinematic or
+    -- calling a hooked voice event. Carry no UE objects across callbacks.
+    local function endingStep(now,audio)
+        if state.queued or now<state.retry then return end
+        local session=state
+        local function run()
+            if session~=state then return end
+            state.queued=nil
+            local clock=state.clocks.LS_HomeTutEnd
+            if not state.following or not clock or os.clock()-clock.at>1 then return end
+            local pc=api.controller()
+            local pawn=api.valid(pc) and pc:K2_GetPawn()
+            if not api.valid(pawn) or (api.character and not api.character(pawn)) then return end
+            if audio then
+                if state.ending and not state.audioDone and os.clock()<=state.audioUntil then
+                    state.audioDone=api.endingAudio(pawn)
+                end
+            elseif not state.ending and not state.endRequested then
+                if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
+                startSequence(endingPath,true)
+            end
         end
+        state.retry=now+0.12
+        state.queued=true
+        local ok,err=pcall(api.defer,function()
+            local success,reason=pcall(run)
+            if not success and not session.endError then
+                session.endError=true
+                api.log("tutorial ending: %s",tostring(reason))
+            end
+        end)
+        if not ok then state.queued=nil;error(err) end
     end
     local function barnSignal(stage,now)
         if state.walked or state.ending then return end
@@ -538,21 +572,21 @@ return function(api)
     end
     local function clock(player,key,now,active)
         if not api.valid(player) then return end
-        if not player:IsPlaying() and not next(state.changed) and not state.pendingScene then return end
+        if not player:IsPlaying() and not next(state.changed)
+            and (not state.pendingScene or state.pendingScene=="LS_HomeTutEnd") then return end
         local seq=player.Sequence
         if not api.valid(seq) then seq=player:GetSequence() end
         if not api.valid(seq) then return end
         local id=seq:GetFName():ToString()
         if not id:match("^LS_[%w_]+$") or id:match("^LS_Inactive") then return end
         local playing=player:IsPlaying()
-        if active and state.pendingScene==id then
+        if active and state.pendingScene==id and id~="LS_HomeTutEnd" then
             if not playing and not state.started[id] and not player:IsPaused() then
                 player:Play()
                 api.log("following host scene %s",id)
             end
             if player:IsPlaying() then
                 state.started[id]=true
-                if id=="LS_HomeTutEnd" then state.ending=true end
                 follow(id,now)
             end
         end
@@ -562,6 +596,10 @@ return function(api)
         local slow=false
         if playing and active then
             if id=="LS_HomeTutEnd" and key=="TutHome" then
+                if not state.ending then
+                    api.log("tutorial ending camera playing")
+                    state.audioUntil=now+1
+                end
                 state.endCamera=now+0.5
                 state.ending=true
             elseif id=="LS_01_CamMoveFromBarn" or id=="LS_01_ReturnCamToPlayer" then
@@ -591,6 +629,7 @@ return function(api)
     end
     function S.tick(now,key,host,pawn,target,active)
         local hide=false
+        state.following=active and not host and key=="TutHome"
         if now>=state.due then
             state.pendingScene=nil
             for id,other in pairs(state.clocks) do
@@ -648,10 +687,13 @@ return function(api)
             end
         end
         if active and not host and key=="TutHome" then
-            if state.pendingScene=="LS_HomeTutEnd" and not state.ending and now>=state.retry then
-                state.retry=now+1
-                local ok,err=pcall(startEnding,now)
-                if not ok and not state.endError then state.endError=true;api.log("tutorial ending: %s",tostring(err)) end
+            if state.pendingScene=="LS_HomeTutEnd" and not state.ending then
+                if state.endRequested and now-state.endRequested>=3 and state.endAttempts<2 then
+                    -- Only retry if the manager is still idle. A paused or
+                    -- playing camera always retains ownership of its player.
+                    state.endRequested=nil
+                end
+                if not state.endRequested then endingStep(now,false) end
             elseif state.authorized and not state.ending and not state.walked then
                 local ok,err=pcall(guestBarn,now,pawn)
                 if not ok and state.barnError~=tostring(err) then
@@ -672,14 +714,9 @@ return function(api)
                 end
             end
         elseif m.pawn then pcall(releaseMap) end
-        if active and not host and key=="TutHome" and state.ending and api.endingAudio and not state.audioDone then
-            state.audioUntil=state.audioUntil or now+1
-            if now<=state.audioUntil and now>=(state.audioRetry or 0) then
-                state.audioRetry=now+0.12
-                local ok,done=pcall(api.endingAudio,pawn)
-                state.audioDone=ok and done
-                if not ok then api.log("tutorial audio: %s",tostring(done)) end
-            end
+        if state.following and state.ending and api.endingAudio and not state.audioDone
+            and now<=state.audioUntil and now<(state.endCamera or 0) then
+            endingStep(now,true)
         end
         if active and key=="TutHome" and (state.clocks.LS_HomeTutEnd or now<(state.endCamera or 0) or m.pawn) then hide=true end
         return hide

@@ -72,6 +72,16 @@ return function()
             candidate.Slot:SetPosition({X=p.X,Y=p.Y-h*0.35})
         end
     end
+    -- The Mod Manager adds its own button directly to the title root.
+    -- Restrict the lookup to that menu, never a global widget search.
+    function N.mods(c)
+        for i=0,c.root:GetChildrenCount()-1 do
+            local child=c.root:GetChildAt(i)
+            if isa(child,"UserWidget") and walk(child,function(t)
+                if t:GetText():ToString():lower()=="mods" then return true end
+            end,nil,0) then return child end
+        end
+    end
     function N.mirror(ref,btn)
         if not ref or not btn then return end
         local alpha=ref:GetRenderOpacity()
@@ -130,7 +140,7 @@ return function()
                 nextSlot:SetAlignment(sl:GetAlignment())
                 nextSlot:SetSize(dim)
                 nextSlot:SetAutoSize(dim.X<=0 or dim.Y<=0 or sl.bAutoSize==true)
-                nextSlot:SetPosition({X=pos.X-26,Y=pos.Y-h*0.04})
+                nextSlot:SetPosition({X=pos.X,Y=pos.Y-h*0.04})
                 for _,w in ipairs({ref,c.host.button_continue}) do
                     if w and w:IsValid() and w:GetParent():GetFullName()==parent:GetFullName() then
                         local xy=original(w)

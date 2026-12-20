@@ -33,10 +33,10 @@ The injector is used to install mods and the dependencies, it may show a red war
 
 1. Install the game mod through the usual injector with UE4SS and the Mod Manager enabled. For a manual update, close the game and copy the **contents** of `MultiplayerMod` into `LightUpTheTown/Binaries/Win64/ue4ss/Mods/LUTTNet`. Check that `Rooms.cmd`, `RoomClient.cs`, `room_url.txt` and the whole `scripts` directory are present. Windows PowerShell 5.1 starts the .NET helper in the background when you host or join.
 2. Install [Save Manager 1.4](https://github.com/BadSignal-Software/Light-Up-The-Town-Save-Manager) on both PCs. Close the game and back up the entire `%LOCALAPPDATA%\LightUpTheTown\Saved\SaveGames` directory before the first beta test.
-3. On the main menu choose **Multiplayer → Host game → Lobby settings → Choose save → Create room**. Choose private to share a six-digit code, or public to list your Steam display name and room code. Guests enter public lobbies automatically. Private rooms require host approval. Review the roster and kick or ban unwanted guests before selecting **Start game**. Choose **Start solo** to play alone, then use the pause panel to start with a late arrival. The Windows helper reads the active Steam account’s cached display name. Display names may be stale, duplicated or spoofed. Only start gameplay with trusted players.
+3. On the main menu choose **Multiplayer → Host game → Lobby settings → Choose save → Create room**. Choose private to share a six-digit code, or public to list your Steam display name and room code. Guests enter public lobbies automatically. Private rooms require host approval. Review the roster and kick or ban unwanted guests before selecting **Start game**. Choose **Start without guest** to play alone, then use the pause panel to start with a late arrival. The Windows helper reads the active Steam account’s cached display name. Display names may be stale, duplicated or spoofed. Only start gameplay with trusted players.
 4. Choose **Join game** and enter all six digits or select a host under **Browse public rooms**. The host's Start game action opens the local multiplayer save on each PC. Three recent worlds appear separately from the solo picker. Older world directories remain under `SaveGames\LUTTSlots\world-…`. Each PC saves locally. Shared gameplay uses the existing host decoration and progression sync. Whole save files and unsynced story events are never transferred.
 5. Pause → Multiplayer controls your own nametags and displays ping and the code. Hosts can change visibility, kick, ban a network address for the room, or disband. People on the same network can share a ban. Making a room private removes the listing. Anyone who already knows the code can still request access.
-6. Leaving an active two-player game hands the room to the guest. Disband closes it instead. A promoted host continues with their local synced progress. During loading, a host departure closes the room. Use **Save Game** before leaving during testing. Save and leave attempts the native pause save action, then copies the active files into the world slot. If that action is unavailable, save manually before disconnecting. A crash can lose unsaved changes.
+6. Leaving an active two-player game hands the room to the guest. The new host's room becomes private on the updated relay. **End room** closes it for everyone. A promoted host continues with their local synced progress. During loading, a host departure closes the room. Use **Save Game** before leaving during testing. Save and leave attempts the native pause save action, then copies the active files into the world slot. If that action is unavailable, save manually before disconnecting. A crash can lose unsaved changes.
 7. **F5** toggles the panel while a menu is visible. To go back to single player, return to the main menu and choose a solo slot through Save Manager. Before downgrading either mod, load a solo slot and save it.
 
 ### Privacy and optional self-hosting
@@ -48,7 +48,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 ### Connection help
 
 - **Relay unavailable** — Check that both players have the same address in `room_url.txt`. If you use the default relay, try again later or [report an outage](../../issues). If you run your own relay, see the [server guide](RelayServer/README.md).
-- **Helper stopped** — Check the installed files and write access in the mod folder. See `room_start_error.txt`, `room_error.txt` or the UE4SS log. If automatic launch is unavailable, double-click `Rooms.cmd` immediately after selecting Host or Join. The helper exits after 90 seconds without a game heartbeat.
+- **Helper stopped** — Check the installed files and write access in the mod folder. See `room_start_error.txt`, `room_error.txt` or the UE4SS log. If automatic launch is unavailable, double-click `Rooms.cmd` immediately after selecting Host or Join. The helper watches the local game process and allows longer heartbeat gaps while loading.
 - **Waiting for your friend** — Both players must load their save and resume gameplay. Verify both mod versions match. The original `bridge.py` remains available for direct TCP development. Close it before using rooms.
 
 [Light Up The Town on Steam](https://store.steampowered.com/app/3419910/Light_Up_The_Town/) · [Report a problem](../../issues)
@@ -79,6 +79,8 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Shop & Purchased Items Sync:** Sync items bought by one player (such as different colored lights and clothing store items) to all other players in the session.
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
+
+See the [v0.0.35 test report and two-PC checklist](docs/release-testing.md) for the automated results and outstanding gameplay checks.
 
 We will work through these in order. Tick each item after testing it with a host and guest.
 
