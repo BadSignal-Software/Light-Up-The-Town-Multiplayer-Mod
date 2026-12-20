@@ -117,6 +117,24 @@ local function prop_tests()
     items[b]=nil
     mark_dirty(nil,{get=function() return parseGuid(b) end},true);advance(0.3)
     assert(sent[#sent]=="D\t"..b,"quick prop deletion was ignored")
+    -- A candy cane removed without the native hook must still disappear.
+    -- One incomplete/streaming read alone must never propagate a deletion.
+    local keep=items[a]
+    items[a]=nil
+    local count=#sent
+    advance(0.6)
+    assert(#sent==count)
+    items[a]=keep
+    advance(0.16)
+    items[a]=nil
+    mgr.DecorationsFullyLoaded=false
+    advance(0.6);advance(0.2)
+    assert(#sent==count)
+    mgr.DecorationsFullyLoaded=true
+    advance(0.6);advance(0.16)
+    assert(#sent==count+1 and sent[#sent]=="D\t"..a,"silent candy cane removal missed")
+    handle(first);process_pending(2)
+    assert(items[a])
     handle("D\t"..a)
     assert(not items[a] and not cache[a])
     print("PASS prop receive, parent order, adjustments, duplicate, missing style and two-way delete")

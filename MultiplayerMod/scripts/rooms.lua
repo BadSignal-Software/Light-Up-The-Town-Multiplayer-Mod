@@ -66,6 +66,34 @@ return function(base, log, gameplayReady, direct)
         return entries
     end
     local pending,active,joined,sequence,titleSince,leaving
+    local lastCheer
+    -- Save Manager replaces CompletedFlags from the host checkpoint. Preserve
+    -- just Nora's local tutorial choice for a return to the same street.
+    local function cheerFile(world)
+        if world and #world==32 and world:match("^[a-f0-9]+$") then return "room.cheer-"..world end
+    end
+    function R.rememberCheer(done)
+        local file=cheerFile(active)
+        if not file or active~=R.world then return end
+        local value=done and "yes" or "no"
+        if lastCheer~=file..value and write(file,value) then lastCheer=file..value end
+    end
+    local function localCheckpoint(world)
+        local wire=R.checkpoint
+        local file=cheerFile(world)
+        local prefix,flags,maps=wire:match("^(Suburb01|%x+|)([^|]+)(|[^|]+)$")
+        if not file or not prefix then return wire end
+        local done=read(file)
+        if done~="yes" and done~="no" then return wire end
+        local keep={}
+        for flag in flags:gmatch("[^,]+") do
+            if flag~="-" and flag~="Has_CheerMeter" then keep[#keep+1]=flag end
+        end
+        if done=="yes" then keep[#keep+1]="Has_CheerMeter" end
+        local result=prefix..(#keep>0 and table.concat(keep,",") or "-")..maps
+        if #result<=16000 and #keep<=512 then return result end
+        return wire
+    end
     function R.loadingSave()
         return R.phase=="loading" or (R.phase=="solo" and not joined and (pending~=nil or active~=nil))
     end
@@ -74,7 +102,7 @@ return function(base, log, gameplayReady, direct)
         local nonce=os.time()..tostring(math.floor(os.clock()*1000))..sequence
         local f=io.open(root.."room.pending","wb")
         if not f then return false end
-        local written=f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0,action=="restore" and ("\t"..R.checkpoint) or "")
+        local written=f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0,action=="restore" and ("\t"..localCheckpoint(world)) or "")
         local closed=f:close()
         if not written or not closed then return false end
         os.remove(root.."room.request")
@@ -103,9 +131,23 @@ return function(base, log, gameplayReady, direct)
             if not request("flush",active,cmd) then R.notify("Save unavailable. Use Save Game.") end
         else R.command(cmd) end
     end
+    function R.save(native)
+        if R.role~="host" or (R.phase~="playing" and R.phase~="solo") or
+            not active or active~=R.world or leaving or pending then
+            R.notify("Wait for the multiplayer save to be ready")
+            return false
+        end
+        local ok,saved=pcall(native)
+        if not ok or not saved then R.notify("Use Save Game in the pause menu");return false end
+        -- Allow the native pause handler to finish writing before asking the
+        -- manager to copy the active multiplayer world. Never switch slots.
+        pending={action="manual",world=active,time=os.time(),start=os.clock()}
+        R.notify("Saving multiplayer game...")
+        return true
+    end
     local function expired(p,now)
         if now-p.time<=10 then return false end
-        if p.exit or p.action=="delete" or now-p.time>180 then return true end
+        if p.exit or p.action=="delete" or p.action=="flush" or now-p.time>180 then return true end
         -- Save Manager consumes the request before loading the level. Allow
         -- an in-progress load to finish, but fail a request nobody picked up.
         local file=io.open(root.."room.request","rb")
@@ -113,6 +155,14 @@ return function(base, log, gameplayReady, direct)
         return false
     end
     local function saves(now,world)
+        if pending and pending.action=="manual" then
+            if now-pending.time<2 and os.clock()-pending.start<1 then return end
+            local w=pending.world
+            pending=nil
+            if w~=active or not request("flush",w) then
+                R.notify("Could not confirm the multiplayer save")
+            end
+        end
         if pending then
             local f=io.open(root.."room.reply","rb")
             local line=f and f:read("*l") or ""
@@ -127,6 +177,9 @@ return function(base, log, gameplayReady, direct)
                     R.notify("Multiplayer save removed")
                 elseif p.exit then
                     if R.phase~="idle" and R.command(p.exit) then leaving=true end
+                elseif p.action=="flush" then
+                    R.notify("Multiplayer game saved")
+                    if R.phase=="idle" then active=nil end
                 elseif world==p.world then active=world
                 elseif R.phase=="idle" then request("flush",p.world,"EXIT") end
             elseif line==p.nonce.." failed" or expired(p,now) then
@@ -134,7 +187,7 @@ return function(base, log, gameplayReady, direct)
                 if p.action=="delete" then
                     R.deleting=nil
                     R.revision=R.revision+1
-                elseif not p.exit and R.phase~="idle" then R.command("EXIT") end
+                elseif p.action~="flush" and not p.exit and R.phase~="idle" then R.command("EXIT") end
                 R.notify("Save unavailable. Check Save Manager.")
                 return
             end
@@ -189,7 +242,7 @@ return function(base, log, gameplayReady, direct)
         if cmd=="host" or cmd=="join" then
             if pending or not R.catalog() then R.notify("Update Save Manager or wait a moment");return false end
             if cmd=="host" and R.slot and R.slot~=0 and not currentSlot(R.slot,code) then return false end
-            R.slot=R.slot or 0
+            R.slot=cmd=="host" and R.slot or 0
         end
         R.start()
         local line=id.."\t"..cmd

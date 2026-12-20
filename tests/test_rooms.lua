@@ -69,6 +69,9 @@ loaded=true
 now=now+1;r.poll()
 assert(files[dir.."room.live"]==id.."\tplay\t"..world.."\n")
 assert(r.phase=="playing" and r.peer=="H" and r.ticket=="token" and r.remotePing=="6")
+assert(not r.save(error),"guest could save")
+r.rememberCheer(false)
+assert(files[dir.."room.cheer-"..world]=="no\n")
 r.onTitle=true
 loaded=false
 now=now+1;r.poll()
@@ -142,6 +145,7 @@ os.clock=function() return clock end
 LoopAsync=function(_,f) loop=f end
 ExecuteInGameThread=function(f) f() end
 RegisterKeyBind=function(k,f) keys[k]=f end
+local saves=0
 local loadingTick=ui(r,function(fmt,msg) if fmt=="rooms: %s" then error(msg) end end)
 local function step(s)
     clock=clock+1
@@ -291,3 +295,54 @@ loadingTick(clock)
 assert(r.phase=="ready")
 loop()
 assert(queued==2,"menu timer should resume")
+local opening=assert(files[root.."room.request"])
+files[dir.."room.command"]=nil -- the mock helper consumed Copy
+local saveEvent="BndEvt__Widget_Pause_button_continue_1_K2Node_ComponentBoundEvent_1_CommonButtonBaseClicked__DelegateSignature"
+local continueEvent="BndEvt__Widget_Pause_button_continue_K2Node_ComponentBoundEvent_11_CommonButtonBaseClicked__DelegateSignature"
+host.button_save=widget()
+function host:GetClass() return self end
+function host:ForEachFunction(fn)
+    for _,event in ipairs({saveEvent,continueEvent}) do
+        fn({GetFName=function() return {ToString=function() return event end} end})
+    end
+end
+host[continueEvent]=error
+host[saveEvent]=function(obj,button)
+    assert(obj==host and button==host.button_save)
+    saves=saves+1
+end
+assert(opening:match(" open "..world.." 1$"))
+files[root.."room.reply"]=opening:match("^%d+ (%d+)").." ok"
+files[root.."room.request"]=nil
+files[dir.."room.status"]=new.."\tplaying\thost\t123456\tBean 2\tOtter\t7\t-\t6\tplaying\tabcd\tprivate\t"..world.."\tnew"
+step()
+keys[0x74]();step()
+step("Save to multiplayer slot 1")
+assert(saves==1 and not files[root.."room.request"])
+assert(not r.save(error),"saved twice while waiting")
+step()
+local manual=assert(files[root.."room.request"])
+assert(manual:match(" flush "..world.." 1$"))
+files[root.."room.request"]=nil
+files[root.."room.reply"]="old ok"
+step()
+assert(r.notice~="Multiplayer game saved")
+files[root.."room.reply"]=manual:match("^%d+ (%d+)").." ok"
+step()
+assert(r.notice=="Multiplayer game saved" and r.phase=="playing" and not files[dir.."room.command"],r.notice)
+assert(r.save(function() return true end))
+step()
+manual=assert(files[root.."room.request"])
+files[root.."room.request"]=nil
+files[root.."room.reply"]=manual:match("^%d+ (%d+)").." failed"
+step()
+assert(r.phase=="playing" and not files[dir.."room.command"] and r.notice:find("unavailable"))
+
+-- Simulate a reconnect with the host ahead of a guest on Nora's conversation.
+local other=rooms(dir,error,function() return false end,function() return false end)
+assert(other.command("join","123456"))
+local session=files[dir.."room.live"]:match("^(.-)\t")
+local checkpoint="Suburb01|"..string.rep("0",48).."|"
+files[dir.."room.status"]=session.."\tloading\tjoin\t123456\tBean\tFriend\t7\t-\t7\tloading\tabc\tprivate\t"..world.."\t"..checkpoint.."Has_CheerMeter,Other|TutHome,Suburb01"
+other.poll()
+assert(files[root.."room.request"]:find(checkpoint.."Other|TutHome,Suburb01",1,true))

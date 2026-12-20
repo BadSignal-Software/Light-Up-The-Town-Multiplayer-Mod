@@ -1,4 +1,4 @@
--- LUTTNet v0.0.38 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.0.39 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -867,6 +867,7 @@ local function verify_placements(finish, onlyGuid)
         -- Stay outside MasterDecorationList iteration and never overwrite a
         -- local placement or a more recent edit with an old network message.
         local f = p.f
+        if status=="spawned" and cache[g] then cache[g].confirmed=true end
         if status == "spawned" and f[2] == PROP and cache[g] == f and f.received then
             -- Report the live actor pivot after the adjustment pass. A parent
             -- may offset it, so never push the actor away from its attachment.
@@ -900,7 +901,7 @@ local function verify_placements(finish, onlyGuid)
             or status == "curve-too-short" or status:find("curve-unreadable",1,true)) then
             status, p.waited = "recheck", true
         end
-        if status == "missing" and cache[g] and cache[g].received and not dirty[g] then
+        if status == "missing" and cache[g] and cache[g].received and not cache[g].confirmed and not dirty[g] then
             -- Allow F6 to replace stale cache entries. Never automatically
             -- resurrect a decoration removed after a successful placement.
             cache[g], lastCore[g] = nil, nil
@@ -937,6 +938,7 @@ local function apply_upsert(f, repair)
         -- Recheck an existing remote mesh on F6 or a visual-only change.
         -- Never take ownership of a local prop echoed by the other player.
         if f[2] == PROP and cache[g] and cache[g].received then
+            f.confirmed=cache[g].confirmed
             f.received = true
             cache[g] = f
         end
@@ -989,6 +991,7 @@ end
 
 local function forgetDecoration(g)
     cancel_local_read(g)
+    if propWatch.missing then propWatch.missing[g]=nil end
     checks[g], adjQueue[g], postPlan[g], pending[g] = nil, nil, nil, nil
     lastCore[g], cache[g], lastLine[g] = nil, nil, nil
     if lastTouched == g then lastTouched = nil end
@@ -1001,8 +1004,9 @@ local function apply_destroy(g)
     local mgr = getMgr()
     if not mgr then return end
     applying = true
-    local ok, e = pcall(function() mgr:DestroyDecoration(parseGuid(g), true) end)
+    local ok, e = pcall(function() return mgr:DestroyDecoration(parseGuid(g), true) end)
     applying = false
+    if ok and e==false then return false end
     if ok then forgetDecoration(g) end
     suppress[g] = os.clock() + 2.0
     if ok then log("<- D %s", g) else log("apply destroy failed: %s", tostring(e)) end
@@ -1100,11 +1104,10 @@ local function mark_dirty(self, guidP, deleting)
     if applying then return end
     local ok, g = pcall(function() return guidStr(guidP:get()) end)
     if not ok then return end
-    local removingProp = deleting == true and cache[g] and cache[g][2] == PROP
-    if not removingProp and is_bulk(g) then return end
-    -- Allow an immediate cut during the normal echo suppression window.
-    -- flush_dirty still confirms that the entry is actually gone.
-    local cutting = removingProp or (deleting == true and checks[g] and checks[g].swing)
+    -- A cut can immediately follow a placement or a bulk style update.
+    -- Never suppress the removal of a known GUID. Confirm it after the hook.
+    local cutting = deleting == true and (lastCore[g]~=nil or (checks[g] and checks[g].swing))
+    if not cutting and is_bulk(g) then return end
     local sup = suppress[g]
     if sup and os.clock() < sup and not cutting then return end
     dirty[g] = os.clock()
@@ -1243,7 +1246,8 @@ local function flush_dirty()
     if not scan and not next(ready) then return end
     local mgr = getMgr()
     if not mgr then return end
-    if scan then propWatch.due = now + (now < propWatch.untilTime and 0.12 or 2) end
+    if mgr.DecorationsFullyLoaded==false then return end
+    if scan then propWatch.due = now + (now < propWatch.untilTime and 0.12 or 0.45) end
 
     local found, present = {}, {}
     local ok, err = pcall(function()
@@ -1304,6 +1308,23 @@ local function flush_dirty()
         end)
     end)
     if not ok then return log("flush error: %s", tostring(err)) end
+    -- Some removals bypass DestroyDecoration entirely. Require two complete
+    -- reads of the loaded manager. Ignore hand previews and pending rebuilds.
+    if scan then
+        local missing=propWatch.missing or {}
+        propWatch.missing=missing
+        for g in pairs(lastCore) do
+            local verifying=checks[g] and not (cache[g] and cache[g].confirmed)
+            if present[g] or held==g or pending[g] or verifying or dirty[g] then
+                missing[g]=nil
+            elseif missing[g] and now-missing[g]>=0.10 then
+                ready[g],missing[g]=true,nil
+            else
+                missing[g]=missing[g] or now
+                propWatch.due=math.min(propWatch.due,now+0.12)
+            end
+        end
+    end
     for g in pairs(prop_duplicates(found)) do
         ready[g], dirty[g], propWatch.staged[g] = nil, nil, nil
     end
@@ -1417,6 +1438,7 @@ local function snapshot(initial,key)
         local core = table.concat(fields, "\t", 1, 19)
         local old = cache[g]
         if old and similar(lastCore[g], core) then
+            fields.confirmed=true
             fields.received = old.received
             if old.received and fields[2] == PROP and old[21] then fields[21] = old[21] end
             if fields[21] == "approx" and anchored(old[20], fields) then
@@ -1912,7 +1934,9 @@ local function spawn_puppet()
     if not cls then return log("puppet class not found: %s", CFG.puppet_class) end
     local world = UEHelpers.GetWorld()
     local ok, p = pcall(function()
-        return world:SpawnActor(cls, { X = target.x, Y = target.y, Z = target.z }, { Pitch = 0, Yaw = target.yaw, Roll = 0 })
+        -- BeginPlay runs before collision can be disabled. Start above the
+        -- trigger volumes, then move to the target in update_puppet this tick.
+        return world:SpawnActor(cls, { X = target.x, Y = target.y, Z = target.z+3000 }, { Pitch = 0, Yaw = target.yaw, Roll = 0 })
     end)
     if not ok or not p or not p:IsValid() then return log("puppet spawn failed: %s", tostring(p)) end
     if not safeProxy(p) then
@@ -2393,8 +2417,15 @@ town = require("town")({
             and not curve_upgrade(x,y) and (x[2]~=PROP or x[21]==y[21])
     end
 })
-campaign = require("campaign")({send=send,log=log,valid=isvalid})
 local travel = { map = "-", peer = "-" }
+campaign = require("campaign")({send=send,log=log,valid=isvalid,
+    rememberCheer=function(done) if travel.rememberCheer then travel.rememberCheer(done) end end})
+travel.rewards=require("rewards")({send=send,log=log,valid=isvalid,asset=findObj,world=UEHelpers.GetWorld,
+    guid=guidStr,collected=progress.collected,
+    guest=function()
+        return connected and travel.role=="join" and town.ready() and not pauseProgress
+            and travel.ready and travel.map~="-" and travel.peer==travel.map
+    end})
 function travel.character(p)
     return isvalid(p) and class_name(p)=="BP_HolidayCharacter_C"
 end
@@ -2427,6 +2458,7 @@ function travel.reset()
     pose={}
     travel.grants=0
     town.leave()
+    travel.rewards.reset()
     campaign.travel()
     travel.scenes.reset()
     travel.retry = 0
@@ -2497,6 +2529,7 @@ local function handle(line)
                 remove_puppet()
                 target = nil
                 reset_throws()
+                travel.rewards.reset()
                 campaign.travel()
                 if not travel.scenes.peerTravel(travel.map,f[1],town.host(),os.clock()) then
                     travel.scenes.reset()
@@ -2518,6 +2551,12 @@ local function handle(line)
             return
         end
         if kind=="CAMP2" then
+            if f[1]=="burst" then
+                if town.ready() and not pauseProgress then
+                    travel.rewards.receive(f,town.host(),travel.map,travel.peer,os.clock())
+                end
+                return
+            end
             if town.ready() and f[1]=="voice" then
                 travel.dialogue.receive(f,travel.map,travel.peer,os.clock())
                 return
@@ -2557,6 +2596,7 @@ local function handle(line)
         coats.reset()
         travel.scenes.reset()
         town.start(nil)
+        travel.rewards.reset()
         campaign.reset()
         travel.role=nil
         reset_throws()
@@ -2773,11 +2813,15 @@ on_tick = function()
         end
         -- Poll the room and drain packets throughout the intro. Defer the
         -- initial decoration scan and per-frame avatar work until it ends.
-        if not connected or travel.opening then return end
+        if not connected or travel.opening then
+            local guest=travel.role=="join" or (travel.joining and travel.joining())
+            pcall(travel.scenes.presentation,now,guest,travel.opening,guest and getPawn() or nil)
+            return
+        end
         local together=travel.map==travel.peer
         -- A pending decoration rebuild or inventory error must not starve a
         -- cinematic callback or leave the guest waiting for movement input.
-        local hideProxy=false
+        local hideProxy,private=false,false
         if travel.role and town.ready() and (travel.ready or travel.map=="TutHome") then
             local pawn=getPawn()
             local good,why=pcall(travel.dialogue.tick,now,travel.map,town.host(),pawn,puppet,together)
@@ -2785,7 +2829,12 @@ on_tick = function()
                 travel.dialogueError=why
                 log("dialogue: %s",tostring(why))
             end
-            local success,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),pawn,target,together)
+            if together and travel.map=="Suburb01" then
+                local ok,value=pcall(travel.dialogue.private,now,travel.map,pawn,campaign.unlocked)
+                private=ok and value
+            end
+            local success,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),pawn,target,together,private)
+            pcall(travel.scenes.presentation,now,not town.host(),false,pawn,private)
             if success and hide then
                 hideProxy=true
                 if puppet then remove_puppet() end
@@ -2796,7 +2845,7 @@ on_tick = function()
         end
         if town.ready() and not pauseProgress then
             local settled=travel.ready and not town.busy() and not next(pending) and not next(checks)
-            local success,reason=pcall(campaign.tick,now,travel.map,travel.peer,settled,town.host())
+            local success,reason=pcall(campaign.tick,now,travel.map,travel.peer,settled,town.host(),travel.ready)
             if not success and reason~=travel.warning then
                 travel.warning=reason
                 log("campaign sync: %s",tostring(reason))
@@ -2808,7 +2857,11 @@ on_tick = function()
             progress.testCoin()
         end
         if not pauseProgress and (town.ready() or together) then progress.tick(now) end
-        if together then
+        if together and town.ready() and not pauseProgress then
+            local ok,err=pcall(travel.rewards.tick,now,travel.map,town.host(),campaign.full)
+            if not ok and err~=travel.rewardError then travel.rewardError=err;log("coin visuals: %s",tostring(err)) end
+        end
+        if together and not private then
             if now >= (pose.due or 0) then
                 send_position(now)
                 pose.due=now+(pose.air and 0.04 or 0.09)
@@ -2845,6 +2898,8 @@ do
         end,function() return connected end)
         travel.notify=rooms.notify
         travel.loading=rooms.loadingSave
+        travel.joining=function() return rooms.role=="join" and rooms.loadingSave() end
+        travel.rememberCheer=rooms.rememberCheer
         function rooms.position()
             if not connected or travel.map=="-" or travel.map~=travel.peer or not target
                 or not safeProxy(puppet) or puppet.bHidden then return end
@@ -2864,4 +2919,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v0.0.38")
+log("loaded v0.0.39")

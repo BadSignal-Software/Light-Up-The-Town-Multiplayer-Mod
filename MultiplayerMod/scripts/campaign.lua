@@ -3,9 +3,12 @@ return function(api)
     local C={}
     local due,known,wanted,cheer,shown,joined
     local lastState,remoteState,lastValue,nextMeter
+    local heartbeat,handshake,ready,flagDue
     local function clearMeter()
         lastState,remoteState,lastValue,nextMeter=nil,nil,nil,0
         cheer,shown,joined=nil,false,false
+        heartbeat,handshake,ready,flagDue=0,0,false,0
+        C.unlocked,C.full=nil,false
     end
     function C.reset()
         clearMeter()
@@ -27,6 +30,9 @@ return function(api)
     function C.receive(f,host,key,peer)
         local id=name(f[2])
         if not id then return end
+        -- Never pre-complete the host's current street from a guest HUD
+        -- calculation. The host's native completion owns its coin explosion.
+        if f[1]=="complete" and host and id==key and peer==key then return end
         if f[1]=="unlock" or f[1]=="complete" then
             wanted[f[1].."\t"..id]=wanted[f[1].."\t"..id] or { }
         elseif f[1]=="meterstatus" and host and id==key and peer==key then
@@ -38,7 +44,13 @@ return function(api)
             end
         elseif f[1]=="meter" and not host and key==id and peer==id then
             local n=tonumber(f[3])
-            if n and n>=0 and n<=1 then cheer,shown=n,f[4]=="show" end
+            if n and n>=0 and n<=1 then
+                cheer,shown=n,f[4]=="show"
+                C.full=n==1 and shown
+                -- A late local HUD calculation may overwrite the final frame.
+                -- Recheck on the next host heartbeat, not on every game tick.
+                if C.full then lastValue=nil end
+            end
         end
     end
     local function scan(save)
@@ -82,25 +94,31 @@ return function(api)
     local function visible(ui)
         return ui:IsVisible()
     end
-    local function syncMeter(key,host)
+    local function syncMeter(key,host,now)
         if host and not remoteState then return "awaiting-guest" end
         if not host then
+            if key=="Suburb01" and not C.unlocked then return "locked" end
             if not cheer or not shown then return "waiting" end
             if joined and lastValue==cheer then return "visible" end
         end
         local ui=locate()
         if not api.valid(ui) then return "missing" end
         local n=tonumber(ui.CurrentCheerFraction)
-        if not n or n<0 or n>1 then return "invalid-fraction" end
+        if not n or not (n>=0 and n<math.huge) then return "invalid-fraction" end
+        n=math.min(1,n)
         if host then
-            local flag=visible(ui) and "show" or "wait"
+            -- The HUD can be faded out by the camera or reward animation.
+            local flag=(visible(ui) or C.unlocked or n>=1) and "show" or "wait"
             joined=flag=="show"
-            api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n).."\t"..flag)
+            C.full=n==1 and joined
+            if lastValue~=n or lastState~=flag or now>=heartbeat then
+                api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n).."\t"..flag)
+                lastValue,heartbeat=n,now+1
+            end
             return flag
         end
-        if not joined or (n<1 and cheer>0 and cheer<1) then
-            if math.abs(n-cheer)>0.001 then ui.CurrentCheerFraction=cheer end
-        end
+        -- Display data only. CheckCheerEvent would run the local reward path.
+        if n~=cheer then ui.CurrentCheerFraction=cheer end
         if not joined then
             if not visible(ui) then ui:SetVisibility(3) end
             if ui:GetRenderOpacity()==0 then ui:SetRenderOpacity(1) end
@@ -110,22 +128,40 @@ return function(api)
         lastValue=cheer
         return "visible"
     end
-    function C.tick(now,key,peer,settled,host)
-        if now<due or key=="-" then return end
+    function C.tick(now,key,peer,settled,host,loaded)
+        if key=="-" or loaded==false then return end
+        ready=ready or settled or loaded
+        if key=="Suburb01" and now>=flagDue then
+            flagDue=now+0.5
+            local save=current()
+            if save then
+                local done=false
+                save.CompletedFlags:ForEach(function(_,v)
+                    if name(v:get())=="Has_CheerMeter" then done=true end
+                end)
+                C.unlocked=done
+                if api.rememberCheer then api.rememberCheer(done) end
+            end
+        end
+        -- Only the initial map rebuild gates the HUD. Ordinary throws, cable
+        -- settling and save reconciliation must never hold back full cheer.
+        if peer==key and ready and now>=nextMeter then
+            nextMeter=now+0.09
+            local ok,result=pcall(syncMeter,key,host,now)
+            local state=ok and result or "error"
+            if state~=lastState or (not host and state~="visible" and now>=handshake) then
+                if api.log and lastState~=state then api.log("local meter %s: %s",key,tostring(result)) end
+                lastState=state
+                if not host then
+                    handshake=now+1
+                    api.send("CAMP2\tmeterstatus\t"..key.."\t"..state)
+                end
+            end
+        end
+        if now<due then return end
         due=now+1
         local save=current()
         if not save then return end
-        -- No meter calls during the initial decoration rebuild or travel.
-        if peer==key and settled and now>=nextMeter then
-            nextMeter=now+(host and joined and 3 or 1)
-            local ok,result=pcall(syncMeter,key,host)
-            local state=ok and result or "error"
-            if state~=lastState or (not host and state=="waiting") then
-                if api.log and lastState~=state then api.log("local meter %s: %s",key,tostring(result)) end
-                lastState=state
-                if not host then api.send("CAMP2\tmeterstatus\t"..key.."\t"..state) end
-            end
-        end
         local have=scan(save)
         -- Seed from the host only. The guest contributes newly earned IDs.
         for entry in pairs(have) do

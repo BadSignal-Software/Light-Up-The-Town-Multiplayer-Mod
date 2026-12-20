@@ -15,6 +15,30 @@ return function(api)
     local function line(s)
         return type(s)=="string" and #s>0 and #s<=128 and s~="None" and s:match("^[%w_ .%-]+$")
     end
+    -- Suburb01's Nora tutorial is a local overlap conversation. Its lines
+    -- can start before CharacterInteracted, including Bean's reply.
+    local function introduction(key,id)
+        if key~="Suburb01" then return false end
+        id=id:lower()
+        return id=="nora_interact_heybean" or id=="nora_interact_iwouldlovethat" or id=="bean_interact_dadmakinglights"
+    end
+    function D.private(now,key,pawn,unlocked)
+        if key~="Suburb01" or unlocked or not api.valid(pawn) then return false end
+        if now>=(state.checkNora or 0) then
+            state.checkNora=now+0.12
+            local nora=FindFirstOf("Character_Nora_C")
+            local voice=api.valid(nora) and nora.DialogueComponent
+            if api.valid(voice) and (voice.InConversation or voice.IsSpeaking)
+                and distance(nora:K2_GetActorLocation(),pawn:K2_GetActorLocation())<1000^2 then
+                state.privateUntil=now+0.6
+            end
+            if state.privateUntil and now<state.privateUntil then
+                local tip=FindFirstOf("UI_CheerMeterTut_C")
+                if api.valid(tip) and tip:IsVisible() then state.privateUntil=now+0.4 end
+            end
+        end
+        return now<(state.privateUntil or 0)
+    end
     local function distance(a,b) return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2 end
     local function blocked(name)
         return not state.host and name=="Character_Chuck_C"
@@ -61,6 +85,11 @@ return function(api)
         local talk=state.talk
         local name=unwrap(id):ToString()
         if not line(name) then return end
+        if introduction(state.key,name) then
+            state.privateUntil=now+1
+            state.talk,state.first=nil,nil
+            return
+        end
         -- This line is started by the tutorial's *accepted* Done answer.
         -- Start the peer's native dialogue now, before the walking marker.
         if state.host and state.key=="TutHome" and speaker=="Character_Chuck_C" and
@@ -173,6 +202,19 @@ return function(api)
         if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
         local trigger=pawn.SelectedInteractable
         if not api.valid(trigger) then trigger=pawn.ClosestInteractable end
+        -- Nora's overlap can leave the local selection empty. Her voice
+        -- component still owns the native trigger even when it isn't attached.
+        local nora
+        if state.key=="Suburb01" then
+            local actor=FindFirstOf("Character_Nora_C")
+            local voice=api.valid(actor) and actor.DialogueComponent
+            local own=api.valid(voice) and voice.CharacterInteractionTrigger
+            if api.valid(own) and own.InteractionEnabled==true and
+                (not api.valid(trigger) or trigger:GetAddress()==own:GetAddress()) and
+                distance(own:K2_GetActorLocation(),pawn:K2_GetActorLocation())<=math.min(tonumber(own.SphereRadius) or 200,250)^2 then
+                nora,trigger=actor,own
+            end
+        end
         if not api.valid(trigger) then
             -- A proxy can occupy the overlap list before the local pawn.
             -- Recover only a single enabled NPC in actual interaction range.
@@ -189,7 +231,7 @@ return function(api)
         end
         if not api.valid(trigger) or class(trigger)~="BP_CharacterInteractionTrigger_C" or
             trigger.InteractionEnabled~=true then return end
-        local actor=trigger:GetAttachParentActor()
+        local actor=nora or trigger:GetAttachParentActor()
         if not api.valid(actor) or not npc(class(actor)) or blocked(class(actor)) then return end
         local voice=actor.DialogueComponent
         if not api.valid(voice) or voice.InConversation or voice.IsSpeaking then return end
@@ -201,6 +243,7 @@ return function(api)
     function D.receive(f,key,peer,now)
         if key=="-" or key~=peer or f[2]~=key or #f~=9 or not npc(f[4]) or
             (f[5]~="Bean" and f[5]~=f[4]) or not line(f[9]) then return end
+        if introduction(key,f[9]) then return end
         -- The full-length tracks follow the local cinematic, even when
         -- the listener was nowhere near Chuck when the host answered.
         if key=="TutHome" and (f[9]=="02_HTEnd_Bean_Full" or f[9]=="02_HTEnd_Chuck_Full") then return end

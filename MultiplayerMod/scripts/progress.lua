@@ -222,6 +222,10 @@ return function(api)
             if not ok then warn("pickup",err) end
         end
     end
+    function P.collected(id)
+        return seenCoins[id] or (received.Coins and received.Coins[id])
+            or (received.SpentCoins and received.SpentCoins[id])
+    end
     function P.tick(now)
         local ok, err = pcall(poll,now)
         if not ok then warn("poll",err) end
