@@ -1,0 +1,12 @@
+# Session data and generated diagnostics stay on the player's PC.
+/MultiplayerMod/luttnet_*.txt
+/MultiplayerMod/room.*
+/MultiplayerMod/room_error.txt
+/MultiplayerMod/room_start_error.txt
+/MultiplayerMod/gameload.txt
+/MultiplayerMod/gameout.txt
+/MultiplayerMod/FunctionDump.txt
+/MultiplayerMod/clone.txt
+/MultiplayerMod/variant.txt
+__pycache__/
+*.pyc

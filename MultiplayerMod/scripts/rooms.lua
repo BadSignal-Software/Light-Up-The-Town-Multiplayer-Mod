@@ -65,14 +65,18 @@ return function(base, log, gameplayReady, direct)
         end)
         return entries
     end
-    local pending,active,joined,sequence
+    local pending,active,joined,sequence,titleSince,leaving
+    function R.loadingSave()
+        return R.phase=="loading" or (R.phase=="solo" and not joined and (pending~=nil or active~=nil))
+    end
     local function request(action,world,exit,index)
         sequence=(sequence or 0)+1
         local nonce=os.time()..tostring(math.floor(os.clock()*1000))..sequence
         local f=io.open(root.."room.pending","wb")
         if not f then return false end
-        f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0,action=="restore" and ("\t"..R.checkpoint) or "")
-        f:close()
+        local written=f:write(os.time()," ",nonce," ",action," ",world," ",index or R.role=="host" and R.slot or 0,action=="restore" and ("\t"..R.checkpoint) or "")
+        local closed=f:close()
+        if not written or not closed then return false end
         os.remove(root.."room.request")
         if not os.rename(root.."room.pending",root.."room.request") then return false end
         pending={nonce=nonce,world=world,action=action,exit=exit,time=os.time()}
@@ -99,6 +103,15 @@ return function(base, log, gameplayReady, direct)
             if not request("flush",active,cmd) then R.notify("Save unavailable. Use Save Game.") end
         else R.command(cmd) end
     end
+    local function expired(p,now)
+        if now-p.time<=10 then return false end
+        if p.exit or p.action=="delete" or now-p.time>180 then return true end
+        -- Save Manager consumes the request before loading the level. Allow
+        -- an in-progress load to finish, but fail a request nobody picked up.
+        local file=io.open(root.."room.request","rb")
+        if file then file:close();return true end
+        return false
+    end
     local function saves(now,world)
         if pending then
             local f=io.open(root.."room.reply","rb")
@@ -113,20 +126,24 @@ return function(base, log, gameplayReady, direct)
                     R.revision=R.revision+1
                     R.notify("Multiplayer save removed")
                 elseif p.exit then
-                    if R.phase~="idle" and R.command(p.exit) then joined=nil end
-                elseif world==p.world then active=world end
-            elseif line==p.nonce.." failed" or now-p.time>10 then
+                    if R.phase~="idle" and R.command(p.exit) then leaving=true end
+                elseif world==p.world then active=world
+                elseif R.phase=="idle" then request("flush",p.world,"EXIT") end
+            elseif line==p.nonce.." failed" or expired(p,now) then
                 pending=nil
                 if p.action=="delete" then
                     R.deleting=nil
                     R.revision=R.revision+1
-                elseif not p.exit then R.command("EXIT") end
+                elseif not p.exit and R.phase~="idle" then R.command("EXIT") end
                 R.notify("Save unavailable. Check Save Manager.")
+                return
             end
         end
         if R.phase=="idle" then
-            if active and joined and not pending then request("flush",active,"EXIT") end
-            active,joined=nil,nil
+            if active and not leaving and not pending and not request("flush",active,"EXIT") then
+                R.notify("Save unavailable. Use Save Game.")
+            end
+            active,joined,titleSince,leaving=nil,nil,nil,nil
         elseif world~="-" and not active and not pending and R.phase~="retry" and R.phase~="connecting" then
             if R.role=="join" and (not R.checkpoint or R.checkpoint=="-") then R.command("EXIT");R.notify(messages.checkpoint);return end
             if not request(R.role=="join" and "restore" or "open",world) then R.command("EXIT");R.notify("Update Save Manager") end
@@ -138,7 +155,10 @@ return function(base, log, gameplayReady, direct)
         local ok,loaded=true,false
         if active then ok,loaded=pcall(gameplayReady) end
         if ok and loaded and active then joined=true end
-        if ok and joined and R.onTitle and not loaded and not pending then R.leave("EXIT") end
+        if ok and joined and R.onTitle and not loaded and not pending and not leaving and R.phase~="loading" then
+            titleSince=titleSince or now
+            if now-titleSince>=2 then R.leave("EXIT") end
+        else titleSince=nil end
         if write("room.live",id.."\t"..(active and ((ok and loaded and "play" or "opened").."\t"..active) or "menu")) then liveAt=now end
     end
     local function launch()
@@ -183,6 +203,7 @@ return function(base, log, gameplayReady, direct)
         if not write("room.pending",line) or not os.rename(base.."room.pending",base.."room.command") then
             R.notify("Cannot write to the mod folder");return false
         end
+        if cmd=="list" then R.list={};R.first=1;R.revision=R.revision+1 end
         if cmd=="host" or cmd=="join" then
             R.role=cmd
             R.phase="connecting";R.revision=R.revision+1
@@ -190,8 +211,11 @@ return function(base, log, gameplayReady, direct)
         return true
     end
     function R.poll()
-        if not id then return end
         local now=os.time()
+        if not id then
+            if pending then saves(now,"-") end
+            return
+        end
         heartbeat(now)
         local status=read("room.status")
         if status~="" and status~=lastStatus then
@@ -231,21 +255,21 @@ return function(base, log, gameplayReady, direct)
                 end
             end
         end
-        saves(now,R.world or "-")
         -- The helper refreshes its status even when contents are unchanged.
         local beat=read("room.beat")
         if beat:sub(1,#id+1)==id.."\t" and beat~=R.beat then R.beat=beat;seenAt=now end
         if now-(seenAt or startedAt)>25 then
             R.notify("Helper stopped. Check room_start_error.txt.")
             if R.phase=="playing" then
-                local f=io.open(base.."luttnet_in.txt","ab")
+                local f=io.open(base.."luttnet_in.txt","wb")
                 if f then f:write("BYE\n");f:close() end
             end
             R.phase,R.role,R.code,R.peer,R.ticket="idle","-","-","-","-"
             R.revision=R.revision+1
-            active,joined,R.world=nil,nil,"-"
+            R.world,R.list,R.checkpoint="-",{},nil
             id=nil
         end
+        saves(now,R.world or "-")
     end
     return R
 end

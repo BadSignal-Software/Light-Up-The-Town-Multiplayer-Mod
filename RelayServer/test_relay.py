@@ -139,6 +139,21 @@ class Rooms(unittest.IsolatedAsyncioTestCase):
         for p in (h, g):
             await self.expect(p, "START")
 
+    async def test_stale_public_host_is_not_listed_or_joinable(self):
+        h = await self.client()
+        await h.send("OPEN\t3\thost\tHost\t-\t"+"b"*32)
+        code, = await self.expect(h, "ROOM")
+        await h.send("VIS\tpublic")
+        await self.expect(h, "VIS")
+        self.relay.rooms[code].host.last_seen -= 13
+        browser = await self.client()
+        await browser.send("LIST\t3")
+        self.assertEqual(await self.expect(browser, "LIST"), [""])
+        self.assertEqual(await self.expect(h, "END"), ["offline"])
+        g = await self.client()
+        await g.send("OPEN\t3\tjoin\tGuest\t"+code+"\t-")
+        self.assertEqual(await self.expect(g, "END"), ["invalid"])
+
     async def test_directory_migration_ban_and_disband(self):
         world = "a"*32
         async def listing():

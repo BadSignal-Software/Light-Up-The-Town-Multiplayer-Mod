@@ -45,6 +45,7 @@ class Player:
         self.disband = False
         self.ip = ""
         self.world = "-"
+        self.last_seen = time.monotonic()
 
     def send(self, *parts):
         try:
@@ -231,6 +232,9 @@ class Relay:
                 successor.role, successor.ready, successor.world = "host", False, p.world
                 room.host, room.guest, p.room = successor, None, None
                 room.state, room.since, room.ticket = "open", time.monotonic(), ""
+                # A promoted player hasn't opted to advertise their own room.
+                if successor.manual:
+                    room.public = False
                 successor.send("PROMOTE", room.code, "public" if room.public else "private")
                 return
             self.rooms.pop(room.code, None)
@@ -242,7 +246,12 @@ class Relay:
     def expire(self, now):
         for room in list(self.rooms.values()):
             age = now-room.since
-            if room.state == "pending" and age >= 45:
+            if room.host.manual and now-room.host.last_seen >= 12:
+                room.host.send("END", "offline")
+                self.remove(room.host)
+            elif room.guest and room.guest.manual and now-room.guest.last_seen >= 12:
+                room.detach("left")
+            elif room.state == "pending" and age >= 45:
                 room.detach("timeout")
             elif room.state != "playing" and age >= self.idle:
                 room.host.send("END", "expired")
@@ -253,7 +262,7 @@ class Relay:
 
     async def maintain(self):
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(1)
             self.expire(time.monotonic())
 
     async def handle(self, ws):
@@ -269,6 +278,7 @@ class Relay:
         player = writer = None
         try:
             first = await asyncio.wait_for(ws.recv(), 8)
+            self.expire(time.monotonic())
             if first in ("LIST\t2", "LIST\t3"):
                 rows = [r.code+"\t"+r.host.name for r in self.rooms.values()
                         if r.host.manual == first.endswith("3") and r.public and r.state == "open" and ip not in r.banned]
@@ -286,7 +296,7 @@ class Relay:
             player.manual = first.startswith("OPEN\t3\t")
             if v2:
                 if (player.role == "host") != (v2[4] != "-") or player.name == "-":
-                    await ws.send("END", "version")
+                    await ws.send("END\tversion")
                     player = None
                     return
                 player.v2, player.world = True, v2[4]
@@ -307,6 +317,7 @@ class Relay:
                     break
                 if not player.room or not player.room.message(player, msg):
                     break
+                player.last_seen = time.monotonic()
         except (ConnectionClosed, asyncio.TimeoutError):
             pass
         finally:

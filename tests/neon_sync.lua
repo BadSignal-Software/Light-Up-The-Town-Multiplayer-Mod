@@ -7,7 +7,7 @@ local env=setmetatable({
     F={actor="actor"},CFG={},isvalid=function(v) return v~=nil end,
     findObj=function(path) return path end,FName=function(x) return x end,
     objPath=function(x) return x end,cable_setter_supported=function() return true end,
-    refresh_bulbs=function() end, log=function() end
+    refresh_bulbs=function() end, log=function() end, vlog=function() end
 },{__index=_G})
 local comp={slots={},writes=0}
 function comp:GetMaterialIndex(n) return self.index[n] end

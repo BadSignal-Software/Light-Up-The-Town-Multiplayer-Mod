@@ -40,7 +40,7 @@ assert(created.early)
 return add,drain,created,lastCore
 ]=]))
 local add,drain,created,existing=exercise()
-if arg[1] then
+if arg and arg[1] then
     local shared,missing=0,0
     for line in io.lines(arg[1]) do
         local g=line:match("^U%s+(%S+)")
