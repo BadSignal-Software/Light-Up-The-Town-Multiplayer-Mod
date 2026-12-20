@@ -5,12 +5,17 @@ return function(R,log)
     local source,removing
     local clicks,labels={},{}
     local revision,scanAt,clicked=-1,0,0
-    local ink="302642"
+    local ink="233449"
     local cream="FFF8E7"
-    local mint="A6DBBC"
-    local honey="FFD481"
-    local lilac="E5D5FB"
-    local coral="FFB4AA"
+    local primary="176457"
+    local honey="FFD17A"
+    local secondary="D0E3F7"
+    local coral="FFD1C5"
+    local neutral="F7F4EB"
+    local function captionColor(fill)
+        return fill==primary and "FFFFFF" or fill==coral and "832C26" or ink
+    end
+    local hoverFill={[primary]="227967",[honey]="FFDF9F",[secondary]="E6F2FF",[coral]="FFB4A4"}
     local function valid(w)
         return w and w:IsValid()
     end
@@ -131,7 +136,37 @@ return function(R,log)
     -- survive a redraw, never Lua wrappers for Unreal objects.
     local rows,column,values={},nil,{}
     local lastPage,waiting,confirmTicket,confirmCode
-    local function clear()
+    -- Keep the title's own opacity animation running. Hidden preserves
+    -- layout while removing these controls from hit testing.
+    local hidden={}
+    local function remember(w)
+        if not valid(w) then return end
+        local id=path(w)
+        local vis=w:GetVisibility()
+        if vis~=2 then
+            if vis==1 then hidden[id]=nil;return end
+            hidden[id]=vis
+            w:SetVisibility(2)
+        end
+    end
+    local function hideTitle(c)
+        remember(resolve(button))
+        for i=0,c.root:GetChildrenCount()-1 do
+            local w=c.root:GetChildAt(i)
+            if valid(w) and w:GetClass():GetFName():ToString()=="UI_LUTT_Button_Generic_C" then
+                remember(w)
+            end
+        end
+    end
+    local function restoreTitle()
+        for id,vis in pairs(hidden) do
+            local w=resolve(id)
+            if w and w:GetVisibility()==2 then w:SetVisibility(vis) end
+        end
+        hidden={}
+    end
+    local function clear(loading)
+        if not loading then restoreTitle() end
         local shade=resolve(panel)
         if shade then shade:SetVisibility(1) end
         screen,removing,lastPage,waiting=nil,nil,nil,nil
@@ -142,8 +177,8 @@ return function(R,log)
         confirmTicket,confirmCode=R.ticket,R.code
     end
     local function action(c,title,hex,width)
-        local frame=box(c,"FFFFFF",4,4,25)
-        local bg=box(c,hex,7,3,20)
+        local frame=box(c,"FFFFFF",3,3,22)
+        local bg=box(c,hex,10,4,19)
         frame:SetContent(bg)
         bg:SetVerticalAlignment(2)
         if title=="@bin" then
@@ -157,9 +192,9 @@ return function(R,log)
             add(icon,body,0,2,2)
             icon:SetVisibility(3)
             bg:SetContent(icon)
-        else bg:SetContent(text(c,title,20,ink)) end
+        else bg:SetContent(text(c,title,23,captionColor(hex))) end
         bg:SetVisibility(0)
-        return size(c,frame,width,52),{id=path(bg),caption=title~="@bin" and path(bg:GetContent()) or nil,title=title,base=hex}
+        return size(c,frame,width,64),{id=path(bg),caption=title~="@bin" and path(bg:GetContent()) or nil,title=title,base=hex}
     end
     local function label(k,value)
         local w=resolve(labels[k])
@@ -172,10 +207,10 @@ return function(R,log)
         return type(value)=="string" and value or value:ToString()
     end
     local function build(c)
-        local shade=box(c,"160F29",0,0,nil,0.74)
+        local shade=box(c,"102139",0,0,nil,0.70)
         local center=new(c,"Overlay")
         shade:SetContent(center)
-        local card=box(c,"DDEEF2",30,24,44)
+        local card=box(c,"E8F3F4",32,24,44)
         local border=box(c,cream,8,8,50)
         border:SetContent(card)
         local col=new(c,"VerticalBox")
@@ -183,7 +218,7 @@ return function(R,log)
         local fit=new(c,"ScaleBox")
         fit:SetStretch(2)
         fit:SetStretchDirection(1)
-        fit:SetContent(size(c,border,580))
+        fit:SetContent(size(c,border,696))
         local slot=center:AddChild(fit)
         slot:SetHorizontalAlignment(2)
         slot:SetVerticalAlignment(2)
@@ -207,7 +242,7 @@ return function(R,log)
             local r=rows[index]
             if not r then
                 local parent=new(c,"VerticalBox")
-                add(col,parent,0,6,2)
+                add(col,parent,0,8,2)
                 r={parent=path(parent)}
                 rows[index]=r
             end
@@ -236,22 +271,25 @@ return function(R,log)
                 resolve(e.caption):SetText(FText(title))
                 e.title=title
             end
+            if e.base~=fill and e.caption then
+                resolve(e.caption):SetColorAndOpacity({SpecifiedColor=color(captionColor(fill)),ColorUseRule=0})
+            end
             if e.base~=fill or e.over then resolve(e.id):SetBrushColor(color(fill)) end
             e.base,e.over=fill,false
             clicks[#clicks+1]={id=e.id,run=fn,base=fill,entry=e,over=false}
         end
         local function big(s,fill,fn)
-            local e=row("big",function() return action(c,s,fill,474) end)
+            local e=row("big",function() return action(c,s,fill,584) end)
             bind(e,s,fill,fn)
         end
         local function pair(a,b,fa,fb,x,y,bin)
-            x,y=x or lilac,y or mint
+            x,y=x or neutral,y or primary
             local e=row(bin and "slot" or "pair",function()
                 local h=new(c,"HorizontalBox")
-                local left,l=action(c,a,x,bin and 402 or 229)
-                local right,r=action(c,b,y,bin and 56 or 229)
-                add(h,left,8,0)
-                add(h,right,8,0)
+                local left,l=action(c,a,x,bin and 496 or 282)
+                local right,r=action(c,b,y,bin and 68 or 282)
+                add(h,left,10,0)
+                add(h,right,10,0)
                 return h,{left=l,right=r}
             end)
             bind(e.left,a,x,fa)
@@ -261,20 +299,23 @@ return function(R,log)
             local e=row("field",function()
                 local edit=new(c,"EditableTextBox")
                 edit:SetHintText(FText(hint))
-                return size(c,edit,470,48),{edit=path(edit)}
+                return size(c,edit,584,60),{edit=path(edit)}
             end)
             if lastPage~=screen then resolve(e.edit):SetText(FText(value)) end
             labels[k]=e.edit
         end
         local function back() change("home") end
         local function cmd(s) return function() R.command(s) end end
-        line("LIGHT UP THE TOWN",14,nil,"775D88")
+        line("LIGHT UP THE TOWN",16,nil,"346458")
         local function tags()
-            big("Show nametags   "..(R.tags and "on" or "off"),mint,R.toggle)
+            local title="Show nametags   "..(R.tags and "on" or "off")
+            local fill=R.tags and "C5E7D6" or neutral
+            local e=row("tags",function() return action(c,title,fill,416) end)
+            bind(e,title,fill,R.toggle)
         end
         local function visibility()
             local target=R.visibility=="public" and "private" or "public"
-            big("Room   "..R.visibility.."   /   make "..target,lilac,function()
+            big("Room is "..R.visibility.."     Make "..target,secondary,function()
                 if R.phase=="idle" then R.visibility=target;change("host") else R.command(target) end
             end)
         end
@@ -284,13 +325,13 @@ return function(R,log)
             line("Start or join a room from the main menu.",17)
         elseif R.phase=="idle" and screen=="public" then
             line("Open rooms",32)
-            line("Join a trusted host. They choose when to start.",15)
+            line("Join a trusted host. They choose when to start.",17)
             local first=R.first or 1
             if first>#R.list then first=1 end
             if #R.list==0 then line("No open rooms yet",18) end
             for i=first,math.min(first+3,#R.list) do
                 local row=R.list[i]
-                big(row.name.."   1 / 2",mint,function()
+                big(row.name.."   1 / 2",primary,function()
                     if R.command("join",row.code) then back() end
                 end)
             end
@@ -316,14 +357,14 @@ return function(R,log)
                     R.slot=slot.index;R.choice=slot.key;change("start")
                 end
                 local label="Slot "..slot.index.."     "..title
-                if slot.key=="-" then big(label,mint,selectSave)
+                if slot.key=="-" then big(label,primary,selectSave)
                 else
                     pair(label,"@bin",selectSave,function()
                         removing=slot;change("remove")
-                    end,mint,coral,true)
+                    end,primary,coral,true)
                 end
             end
-            big("Back",lilac,function() change("host") end)
+            big("Back",neutral,function() change("host") end)
         elseif R.phase=="idle" and screen=="remove" and removing then
             line("Delete multiplayer slot "..removing.index.."?",26)
             line("This removes your local copy only.",17)
@@ -332,7 +373,7 @@ return function(R,log)
                 R.deleteSlot(removing)
                 removing=nil
                 change("saves")
-            end,mint,coral)
+            end,neutral,coral)
         elseif R.phase=="idle" and screen=="start" then
             line("Create room",32)
             line("Slot "..R.slot.."     "..R.visibility,20)
@@ -343,7 +384,7 @@ return function(R,log)
             line("Join a room",32)
             field("code","","Six-digit room code")
             line("Only join people you trust.",17)
-            line("Your matching multiplayer save opens automatically.",15)
+            line("Your matching multiplayer save opens automatically.",17)
             pair("Back","Join game",back,function()
                 if R.command("join",input("code"):gsub("%s","")) then back() end
             end)
@@ -352,14 +393,14 @@ return function(R,log)
                 line("Lobby settings",32)
                 visibility()
                 tags()
-                line("Public rooms allow anyone in. Private rooms need approval.",14)
+                line("Public rooms allow anyone in. Private rooms need approval.",17)
                 pair("Back","Choose save",back,function() change("saves") end)
             else
-                line("Multiplayer",34)
+                line("Multiplayer",40)
                 line(R.name=="-" and "Sign in to Steam" or "Playing as "..R.name,18)
-                big("Host game",mint,function() change("host") end)
+                big("Host game",primary,function() change("host") end)
                 big("Join game",honey,function() change("join") end)
-                big("Browse public rooms",lilac,function() change("public");R.command("list") end)
+                big("Browse public rooms",secondary,function() change("public");R.command("list") end)
                 tags()
             end
         else
@@ -375,16 +416,16 @@ return function(R,log)
             line("",16,"self")
             line("",16,"peer")
             if R.phase=="ask" then
-                line("Names are unverified. Only accept trusted players.",15)
-                pair("Decline","Accept",cmd("DENY"),cmd("ACCEPT"),coral,mint)
+                line("Names are unverified. Only accept trusted players.",17)
+                pair("Decline","Accept",cmd("DENY"),cmd("ACCEPT"),coral,primary)
             end
             if screen=="manual" then
                 line("Use Save Game in pause to save recent edits.",16)
-                pair("Back","Leave as is",back,function() R.leave(R.exitAction);back() end,lilac,coral)
+                pair("Back","Leave as is",back,function() R.leave(R.exitAction);back() end,neutral,coral)
             elseif screen=="kick" or screen=="ban" then
                 local ban=screen=="ban"
                 line(ban and "Block this network for this room?" or "Remove this player?",17)
-                pair("Cancel",ban and "Ban player" or "Remove player",back,function() R.command(ban and "BAN" or "KICK");back() end,lilac,coral)
+                pair("Cancel",ban and "Ban player" or "Remove player",back,function() R.command(ban and "BAN" or "KICK");back() end,neutral,coral)
             elseif screen=="leave" or screen=="end" then
                 local close=screen=="end"
                 line(close and "End the room for everyone?" or
@@ -403,22 +444,23 @@ return function(R,log)
                         end
                     end
                     R.leave(close and "DISBAND" or "EXIT");back()
-                end,lilac,coral)
+                end,neutral,coral)
             else
                 tags()
                 if host and (R.phase=="room" or R.phase=="lobby") then
-                    big(R.phase=="room" and "Start without guest" or "Start game",mint,cmd("GO"))
+                    big(R.phase=="room" and "Start without guest" or "Start game",primary,cmd("GO"))
                 end
                 if host and R.phase~="connecting" and R.phase~="retry" then
                     visibility()
                     if R.peer~="-" and R.phase~="ask" then
-                        pair("Remove player","Ban player",function() change("kick") end,function() change("ban") end,coral,coral)
+                        pair("Remove player","Ban player",function() change("kick") end,function() change("ban") end,honey,coral)
                     end
-                    pair("Leave room","End room",function() change("leave") end,function() change("end") end,lilac,coral)
+                    pair("Leave room","End room",function() change("leave") end,function() change("end") end,neutral,coral)
                 else big("Leave room",coral,function() change("leave") end) end
             end
         end
-        big("Close", "E8DFD3",clear)
+        local close=row("close",function() return action(c,"Close",neutral,230) end)
+        bind(close,"Close",neutral,clear)
         for i=index+1,#rows do resolve(rows[i].parent):SetVisibility(1) end
         shade:SetVisibility(0)
         revision=R.revision
@@ -461,24 +503,13 @@ return function(R,log)
         if badge then badge.Slot:SetPosition(p) end
     end
     local loading=false
-    local hiddenMods
     local function render()
         R.poll()
         if R.loadingSave() then
             if not loading then
                 loading=true
-                if R.onTitle then
-                    local c=find("W_MainMenu_C")
-                    if c and c.id==menu then
-                        local ok,w=pcall(N.mods,c)
-                        if ok and valid(w) and visible(w) then
-                            hiddenMods={id=path(w),menu=menu,visibility=w:GetVisibility()}
-                            w:SetVisibility(1)
-                        end
-                    end
-                end
                 R.onTitle=false
-                clear()
+                clear(true)
                 remove(panel)
                 remove(button)
                 remove(toast)
@@ -491,13 +522,7 @@ return function(R,log)
         end
         loading=false
         local c=find("Widget_Pause_C") or find("W_MainMenu_C")
-        if hiddenMods and c and not c.pause then
-            if c.id==hiddenMods.menu then
-                local w=resolve(hiddenMods.id)
-                if w and w:GetVisibility()==1 then w:SetVisibility(hiddenMods.visibility) end
-            end
-            hiddenMods=nil
-        end
+        if not screen and next(hidden) then restoreTitle() end
         R.onTitle=c and not c.pause
         source=nil
         if R.onTitle and valid(c.host.button_new) then source=path(c.host.button_new) end
@@ -523,6 +548,7 @@ return function(R,log)
             end
             if screen and not c.pause then R.start() end
             refresh(c)
+            if screen and not c.pause then hideTitle(c) end
         end
         local msg=os.time()<R.untilTime and R.notice or nil
         local dest=msg and (c or find("UI_PlayerHUD_C"))
@@ -555,7 +581,7 @@ return function(R,log)
                 local over=w:IsHovered()
                 if over and click then e.run();return end
                 if over~=e.over then
-                    w:SetBrushColor(color(over and "FFF7CF" or e.base))
+                    w:SetBrushColor(color(over and (hoverFill[e.base] or "FFFFFF") or e.base))
                     e.over,e.entry.over=over,over
                 end
             end
@@ -581,7 +607,9 @@ return function(R,log)
                     render()
                 end
                 if loading then return end
-                if source then pcall(function() N.mirror(resolve(source),resolve(button)) end) end
+                if screen and R.onTitle then
+                    for id in pairs(hidden) do remember(resolve(id)) end
+                elseif source then pcall(function() N.mirror(resolve(source),resolve(button)) end) end
                 focus(false)
                 safe(nametag)
             end)
