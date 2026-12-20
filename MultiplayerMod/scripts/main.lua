@@ -1,4 +1,4 @@
--- LUTTNet v0.0.37 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.0.38 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -2399,6 +2399,11 @@ function travel.character(p)
     return isvalid(p) and class_name(p)=="BP_HolidayCharacter_C"
 end
 travel.dialogue=require("dialogue")({valid=isvalid,send=send,log=log,defer=ExecuteInGameThread,
+    canTalkToChuck=function(now,pawn)
+        return connected and travel.role=="host" and travel.map=="TutHome" and
+            travel.peer==travel.map and travel.scenes.canTalkToChuck(now,pawn)
+    end,
+    notify=function(msg) if travel.notify then travel.notify(msg) end end,
     actors=function()
         local pc=UEHelpers.GetPlayerController()
         local p=isvalid(pc) and pc:K2_GetPawn()
@@ -2859,4 +2864,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v0.0.37")
+log("loaded v0.0.38")

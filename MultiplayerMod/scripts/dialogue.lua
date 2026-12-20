@@ -98,7 +98,7 @@ return function(api)
     -- Input callbacks only record intent. Normal interaction has first refusal.
     local function pressed()
         local now=os.clock()
-        if state.key and not state.host and now-state.lastPress>0.45 then
+        if state.key and (not state.host or state.key=="TutHome") and now-state.lastPress>0.45 then
             state.press,state.lastPress=now,now
         end
     end
@@ -106,11 +106,68 @@ return function(api)
         pcall(RegisterKeyBind,Key.E,pressed)
         if Key.GAMEPAD_FACE_BUTTON_LEFT then pcall(RegisterKeyBind,Key.GAMEPAD_FACE_BUTTON_LEFT,pressed) end
     end
+    -- The other Bean can receive the trigger overlap first. Resolve the
+    -- local Chuck's own enabled trigger even when the selection is empty.
+    local function nearbyChuck(now,pawn)
+        if not state.host or state.key~="TutHome" or pawn["Cinematic Mode"]==true or
+            not api.canTalkToChuck(now,pawn) then return end
+        local selected=pawn.SelectedInteractable
+        if not api.valid(selected) then selected=pawn.ClosestInteractable end
+        local pos=pawn:K2_GetActorLocation()
+        local match
+        for _,actor in ipairs(FindAllOf("Character_Chuck_C") or {}) do
+            local voice=api.valid(actor) and actor.DialogueComponent
+            local trigger=api.valid(voice) and voice.CharacterInteractionTrigger
+            if api.valid(trigger) and trigger.InteractionEnabled==true and
+                not voice.InConversation and not voice.IsSpeaking and
+                (not api.valid(selected) or selected:GetAddress()==trigger:GetAddress()) then
+                local reach=math.min(tonumber(trigger.SphereRadius) or 200,250)
+                if reach>0 and distance(pos,trigger:K2_GetActorLocation())<=reach^2 then
+                    if match then return end
+                    match=voice
+                end
+            end
+        end
+        if not match then return end
+        local own=pawn.DialogueComponent
+        if api.valid(own) and (own.InConversation or own.IsSpeaking) then return end
+        if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
+        return match
+    end
+    local function hostPress(at)
+        local session=state
+        -- Chuck may start a cinematic synchronously. Leave ReceiveTick and
+        -- recheck the live pawn, role and native hook before dispatch.
+        api.defer(function()
+            if state~=session or state.lastPress~=at or not state.host or state.key~="TutHome" then return end
+            local now=os.clock()
+            if now-at>0.5 or now-state.lastInteraction<0.9 then return end
+            local ok,err=pcall(function()
+                local player=api.actors()
+                if not api.valid(player) or player:GetAddress()~=state.pawn then return end
+                local voice=nearbyChuck(now,player)
+                if voice then
+                    state.lastInteraction=now
+                    voice:CharacterInteracted(player)
+                end
+            end)
+            if not ok then api.log("Chuck interaction: %s",tostring(err)) end
+        end)
+    end
     local function assist(now,pawn)
+        if state.host and state.key=="TutHome" and not state.hinted and api.notify
+            and now>=(state.checkChuck or 0) then
+            state.checkChuck=now+0.4
+            if not api.valid(pawn.SelectedInteractable) and nearbyChuck(now,pawn) then
+                state.hinted=true
+                api.notify("Talk to Chuck     E / Gamepad X")
+            end
+        end
         local at=state.press
         if not at or now-at<0.12 then return end
         state.press=nil
-        if now-at>0.5 or now-state.lastInteraction<0.9 or state.host or pawn["Cinematic Mode"]==true then return end
+        if now-at>0.5 or now-state.lastInteraction<0.9 or pawn["Cinematic Mode"]==true then return end
+        if state.host then return hostPress(at) end
         local playerVoice=pawn.DialogueComponent
         if api.valid(playerVoice) and playerVoice.InConversation then return end
         if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
@@ -210,7 +267,8 @@ return function(api)
         return state.ending["02_HTEnd_Bean_Full"] and state.ending["02_HTEnd_Chuck_Full"]
     end
     function D.tick(now,key,host,pawn,puppet,active)
-        if not active or key=="-" or not api.valid(pawn) then state.key=nil;return end
+        if not active or key=="-" or not api.valid(pawn) then state.key,state.press=nil,nil;return end
+        if state.key~=key or state.host~=host or state.pawn~=pawn:GetAddress() then state.press=nil end
         state.key,state.host,state.pawn=key,host,pawn:GetAddress()
         if now>=state.due then
             state.due=now+2

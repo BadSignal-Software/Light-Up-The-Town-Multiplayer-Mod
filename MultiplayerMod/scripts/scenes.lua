@@ -374,6 +374,12 @@ return function(api)
         return (x*x+y*y+z*z < 500^2) or
             ((x+20873.9)^2+(y+10669.3)^2+(z-7297.3)^2 < 24^2)
     end
+    function S.canTalkToChuck(now,pawn)
+        if state.ending or state.lock or now<(state.introUntil or 0) or
+            now<(state.departing or 0) or pawn.CanMove==false then return false end
+        local p=pawn:K2_GetActorLocation()
+        return not locked(p.X,p.Y,p.Z)
+    end
     -- Both paths use fixed local assets and let the director run its cues.
     local endingPath="/Game/Sequences/02_HomeTutEnd/LS_HomeTutEnd.LS_HomeTutEnd"
     local function startSequence(path,skippable)
