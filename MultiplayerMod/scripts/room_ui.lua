@@ -471,6 +471,15 @@ return function(R,log)
                     big(R.phase=="room" and "Start without guest" or "Start game",primary,cmd("GO"))
                 end
                 if host and R.phase~="connecting" and R.phase~="retry" then
+                    if pauseMenu and (R.phase=="playing" or R.phase=="solo") then
+                        local title=R.slot and R.slot>0 and ("Save to multiplayer slot "..R.slot) or "Save multiplayer game"
+                        big(title,primary,function()
+                            R.save(function()
+                                local live=find("Widget_Pause_C")
+                                return live and live.id==menu and N.save(live)
+                            end)
+                        end)
+                    end
                     visibility()
                     if R.peer~="-" and R.phase~="ask" then
                         pair("Remove player","Ban player",function() change("kick") end,function() change("ban") end,honey,coral)

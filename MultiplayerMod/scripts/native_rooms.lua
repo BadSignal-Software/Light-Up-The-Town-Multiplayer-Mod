@@ -151,17 +151,23 @@ return function()
             f.TypefaceFontName=src.Font.TypefaceFontName
         end
     end
-    -- Only call a reflected, single-button save handler, never a guessed event ID.
+    -- The cooked Widget_Pause in 1.1.1 binds button_save.OnButtonBaseClicked
+    -- to this legacy name. button_continue has a separate event (11).
+    local saveEvent="BndEvt__Widget_Pause_button_continue_1_K2Node_ComponentBoundEvent_1_CommonButtonBaseClicked__DelegateSignature"
     function N.save(c)
-        local btn=find(c)
-        if not btn then return end
-        local name
+        if not c.pause then return end
+        local btn=c.host.button_save
+        if not btn or not btn:IsValid() then return end
+        local name,legacy
         c.host:GetClass():ForEachFunction(function(fn)
             local key=fn:GetFName():ToString()
             if key:lower():match("^bndevt__.-save.-_k2node_componentboundevent_%d+_commonbuttonbaseclicked__delegatesignature$") then
                 name=key
+            elseif key==saveEvent then
+                legacy=key
             end
         end)
+        name=name or legacy
         if name then c.host[name](c.host,btn);return true end
     end
     return N

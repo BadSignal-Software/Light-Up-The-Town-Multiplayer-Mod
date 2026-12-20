@@ -65,6 +65,25 @@ deliver(back,h); finish(h)
 assert(a[2]=="-"..fresh.g)
 h.leave(); assert(h.enter("A",{p,c})); finish(h)
 assert(#a==2)
+-- A local cut can race the host's queued or in-flight placement echo.
+do
+    local x,xwire,xops=client("host")
+    local y,ywire,yops=client("join")
+    deliver(xwire,y); deliver(ywire,x)
+    x.enter("A",{}); y.enter("A",{}); deliver(xwire,y)
+    for _,echoFirst in ipairs({true,false}) do
+        y.edit(fresh.g,fresh.row)
+        deliver(ywire,x);finish(x)
+        if echoFirst then deliver(xwire,y) end
+        y.edit(fresh.g,nil)
+        deliver(xwire,y);finish(y)
+        assert(#yops==0 and #ywire==1)
+        deliver(ywire,x);finish(x)
+        assert(xops[#xops]=="-"..fresh.g)
+        deliver(xwire,y);finish(y)
+        assert(#yops==0)
+    end
+end
 local function list(...)
     local values={...}
     values.ForEach=function(self,cb)
@@ -168,4 +187,45 @@ x.travel()
 x.receive({"meter","B","0.9","show"},false,"B","B")
 x.tick(17,"B","B",false,false)
 assert(lookups==before)
+-- Independent Nora unlocks. No scripted reward or forced early HUD for the guest.
+current=guest
+local hostWire,guestWire={},{}
+local server,clientMeter=sync(hostWire),sync(guestWire)
+local key="Suburb01"
+ui.CurrentCheerFraction=0.65
+ui.visible=false
+clientMeter.tick(20,key,key,false,false,true)
+assert(guestWire[1]=="meterstatus\tSuburb01\tlocked")
+server.receive(split(guestWire[1]),true,key,key)
+current=host
+host.CompletedFlags=list("Has_CheerMeter")
+server.tick(20.01,key,key,false,true,true)
+for _,v in ipairs(hostWire) do clientMeter.receive(split(v),false,key,key) end
+current=guest
+ui.CurrentCheerFraction=0
+clientMeter.tick(20.2,key,key,false,false,true)
+assert(not ui.visible and ui.CurrentCheerFraction==0)
+guest.CompletedFlags=list("Has_CheerMeter")
+clientMeter.tick(20.6,key,key,false,false,true)
+assert(ui.visible and ui.CurrentCheerFraction==0.65)
+current=host
+ui.CurrentCheerFraction=1
+ui.visible=false
+server.tick(20.65,key,key,false,true,true)
+assert(hostWire[#hostWire]=="meter\tSuburb01\t1\tshow")
+current=guest
+ui.CurrentCheerFraction=0.65
+clientMeter.receive(split(hostWire[#hostWire]),false,key,key)
+clientMeter.tick(20.70,key,key,false,false,true)
+assert(ui.CurrentCheerFraction==1 and clientMeter.full)
+ui.CurrentCheerFraction=0.8
+clientMeter.receive(split(hostWire[#hostWire]),false,key,key)
+clientMeter.tick(20.9,key,key,false,false,true)
+assert(ui.CurrentCheerFraction==1)
+current=host
+host.UnlockedLocations=list(key)
+server.receive({"complete",key},true,key,key)
+server.tick(22,key,key,true,true,true)
+server.tick(26,key,key,true,true,true)
+assert(#host.CompletedFlags==1 and host.CompletedFlags[1]=="Has_CheerMeter")
 print("Town and campaign sync OK")

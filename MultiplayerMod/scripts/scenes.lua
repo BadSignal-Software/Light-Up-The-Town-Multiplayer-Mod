@@ -356,7 +356,52 @@ return function(api)
             return true
         end
     end
+    -- Leave the HUD, subtitles and interactive conversation widgets alive.
+    -- Store only names and the opacity we actually replaced, never widget refs.
+    local function prompts(hide)
+        if not hide and not state.opacity then return end
+        local old=state.opacity or {}
+        state.opacity=old
+        local function visit(w)
+            if not api.valid(w) then return end
+            local id=w:GetFullName()
+            local alpha=w:GetRenderOpacity()
+            if hide and alpha>0 then
+                old[id]=alpha
+                w:SetRenderOpacity(0)
+            elseif not hide and old[id] and alpha==0 then
+                w:SetRenderOpacity(old[id])
+            end
+        end
+        local hud=FindFirstOf("UI_PlayerHUD_C")
+        if api.valid(hud) then visit(hud.UI_TutorialPromptBOX) end
+        for _,class in ipairs({"UI_Tut_All_C","UI_Tut_01_ThrowDecs_C","UI_Tut_02_UndoCut_C",
+            "UI_Helpers_HomeTut_C","UI_DecorationAdjustTutorial_C"}) do
+            visit(FindFirstOf(class))
+        end
+        if not hide then state.opacity=nil end
+    end
+    function S.presentation(now,guest,opening,pawn,conversation)
+        if not guest and not state.opacity then return end
+        local shot=guest and (opening or conversation or state.lock or state.map.pawn
+            or now<(state.shotUntil or 0) or now<(state.departing or 0)
+            or (api.valid(pawn) and pawn["Cinematic Mode"]==true))
+        if not shot then
+            state.nextGuard=nil
+            prompts(false)
+            return
+        end
+        if now<(state.nextGuard or 0) then return end
+        state.nextGuard=now+0.15
+        if api.valid(pawn) and now>=(state.idleDue or 0) then
+            state.idleDue=now+1
+            -- Refresh the game's own timeout. Never move Bean or take the camera.
+            pcall(function() pawn:RestartInactiveTimer() end)
+        end
+        prompts(true)
+    end
     function S.reset()
+        pcall(prompts,false)
         pcall(releaseMap)
         if state.blocked and next(state.blocked) then pcall(tutorialGates,false) end
         pcall(release,false)
@@ -566,6 +611,9 @@ return function(api)
                 v[i]=a
             end
             if v[3]>=0 and v[3]<=275 then state.doors[f[3]]=v end
+        elseif f[1]=="presence" and key=="Suburb01" and #f==3 then
+            if f[3]=="away" then state.away=now+1
+            elseif f[3]=="back" then state.away=nil end
         elseif f[1]=="scene" and f[3] and f[3]:match("^LS_[%w_]+$") and #f[3]<100 then
             local t=tonumber(f[4])
             if t and t>=-0.25 and t<7200 then
@@ -601,6 +649,7 @@ return function(api)
         local changed=state.changed[token]
         local slow=false
         if playing and active then
+            state.shotUntil=now+0.4
             if id=="LS_HomeTutEnd" and key=="TutHome" then
                 if not state.ending then
                     api.log("tutorial ending camera playing")
@@ -633,8 +682,18 @@ return function(api)
             state.changed[token]=true
         end
     end
-    function S.tick(now,key,host,pawn,target,active)
+    function S.tick(now,key,host,pawn,target,active,private)
         local hide=false
+        if active and key=="Suburb01" then
+            if private and now>=(state.nextAway or 0) then
+                api.send("CAMP2\tpresence\tSuburb01\taway")
+                state.nextAway=now+0.35
+            elseif not private and state.nextAway then
+                state.nextAway=nil
+                api.send("CAMP2\tpresence\tSuburb01\tback")
+            end
+            hide=private or now<(state.away or 0)
+        end
         state.following=active and not host and key=="TutHome"
         if now>=state.due then
             state.pendingScene=nil

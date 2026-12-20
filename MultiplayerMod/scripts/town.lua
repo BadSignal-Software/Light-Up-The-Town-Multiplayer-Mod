@@ -98,7 +98,9 @@ return function(api)
         -- never become a placement merely because its physics changed.
         if role=="join" and not z.rows[g] and (view[g] or not row) then return end
         if row and not decode(row) then return end
-        if clearing[g] or work[g] then return end
+        -- A confirmed local removal wins over a queued echo of the placement.
+        -- Snapshot clearing is performed under the manager's replay guard.
+        if clearing[g] or (work[g] and row) then return end
         local saved=row and row:gsub("\tthrow$","")
         put(localMap,g,saved or false)
         view[g],work[g]=saved or nil,nil
@@ -120,7 +122,12 @@ return function(api)
             if not guid(g) and not f then return true end
             g=g or f[1]
             local z=zone(key)
-            if role=="host" and not f and not z.rows[g] then return true end
+            if role=="join" and f and z.edits[g]==false then return true end
+            if role=="host" and not f and not z.rows[g] then
+                -- A duplicate delete still acknowledges the guest's tombstone.
+                api.send(line)
+                return true
+            end
             local saved=f and body:gsub("\tthrow$","")
             put(key,g,saved or false)
             if role=="host" then
