@@ -146,7 +146,7 @@ return function(api)
         if state.lock then state.lock.untilTime=now+1;return end
         local pc=api.controller()
         if not api.valid(pc) then return end
-        local lock={pc=pc:GetFullName(),untilTime=now+1}
+        local lock={pc=pc:GetFullName(),untilTime=now+1,id=id}
         local pawn=pc:K2_GetPawn()
         if id:find("Emile") and api.valid(pawn) then
             local p=pawn:K2_GetActorLocation()
@@ -657,6 +657,9 @@ return function(api)
                 end
                 state.endCamera=now+0.5
                 state.ending=true
+                -- The guest bypasses Chuck's conversation, which normally
+                -- locks input. Only renew while the local camera is playing.
+                if state.following and api.controller then follow(id,now) end
             elseif id=="LS_01_CamMoveFromBarn" or id=="LS_01_ReturnCamToPlayer" then
                 state.departing=now+0.45
                 if not state.barnCamera then
@@ -706,7 +709,7 @@ return function(api)
                     if not state.pendingScene or id=="LS_HomeTutEnd" then state.pendingScene=id end
                 end
             end
-            if state.lock and (not active or now>state.lock.untilTime) then pcall(release,true) end
+            if state.lock and (not active or host or now>state.lock.untilTime) then pcall(release,true) end
             if (active and not host) or next(state.blocked) then
                 local ok,err=pcall(tutorialGates,active and not host,key=="TutHome")
                 if not ok and not state.gateError then state.gateError=true;api.log("tutorial gate: %s",tostring(err)) end
@@ -779,6 +782,10 @@ return function(api)
                 end
             end
         elseif m.pawn then pcall(releaseMap) end
+        if state.lock and state.lock.id=="LS_HomeTutEnd" and
+            (not state.following or now>=(state.endCamera or 0)) then
+            pcall(release,false)
+        end
         if state.following and state.ending and api.endingAudio and not state.audioDone
             and now<=state.audioUntil and now<(state.endCamera or 0) then
             endingStep(now,true)

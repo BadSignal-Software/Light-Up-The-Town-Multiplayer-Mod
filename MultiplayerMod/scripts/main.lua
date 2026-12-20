@@ -1,4 +1,4 @@
--- LUTTNet v0.0.39 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v0.0.40 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -1718,6 +1718,7 @@ end
 local heldWanted   = nil    -- { kind, mesh, sx, sy, sz, attach, socket, lx, ly, lz, rp, ry, rr } or nil = empty hands
 local heldKey      = "-"
 local heldVisual   = nil    -- the plain mesh actor we attach to the puppet (never a game decoration, so nothing syncs back)
+local gripBulb
 local heldDirty    = false
 local heldFailures = 0
 local heldRetryAt  = 0
@@ -1725,6 +1726,8 @@ local heldBadMesh  = {}     -- mesh paths that could not be shown; never retried
 local puppetBornAt = 0      -- when the current puppet was spawned (the item is attached a moment later)
 
 local function destroy_held_visual()
+    if isvalid(gripBulb) then pcall(function() gripBulb:K2_DestroyActor() end) end
+    gripBulb=nil
     if heldVisual ~= nil then
         pcall(function() if heldVisual:IsValid() then heldVisual:K2_DestroyActor() end end)
     end
@@ -1889,6 +1892,37 @@ local function build_held_visual()
     pcall(function() a:K2_SetActorRelativeLocation({ X = w.lx, Y = w.ly, Z = w.lz }, false, {}, true) end)
     pcall(function() a:K2_SetActorRelativeRotation({ Pitch = w.rp, Yaw = w.ry, Roll = w.rr }, false, {}, true) end)
     local shown, reason = pcall(revealHeld, a, w.kind)
+    -- HeldCableSK is the loose bundle. The leading bulb has its own grip
+    -- and must not swing through the hand with the rest of the cable.
+    if w.mesh==heldLights and not (w.palette or ""):match("^neon") then
+        local ok,err=pcall(function()
+            local bulb=findObj("/Game/Meshes/Decorations/bigbulb.bigbulb")
+            local carrier=StaticFindObject("/Script/Engine.StaticMeshActor")
+            if not isvalid(bulb) or class_name(bulb)~="StaticMesh" or not isvalid(carrier) then return end
+            gripBulb=world:SpawnActor(carrier,{X=loc.X,Y=loc.Y,Z=loc.Z},{Pitch=0,Yaw=0,Roll=0})
+            if not isvalid(gripBulb) then return end
+            gripBulb:SetActorEnableCollision(false)
+            local c=gripBulb.StaticMeshComponent
+            c:SetMobility(2)
+            c:SetCollisionEnabled(0)
+            c:SetStaticMesh(bulb)
+            assert(gripBulb:K2_AttachToComponent(parent,FName(socketName),2,2,1,false)~=false)
+            gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true)
+            local extent={}
+            pcall(function() gripBulb:GetActorBounds(false,{},extent,false) end)
+            local radius=extent.X and math.max(extent.X,extent.Y,extent.Z)
+            if radius and radius>0 then
+                local s=math.min(4,6/radius)
+                gripBulb:SetActorScale3D({X=s,Y=s,Z=s})
+            end
+            if w.palette then pcall(show_palette,c,w.palette) end
+        end)
+        if not ok then
+            if isvalid(gripBulb) then pcall(function() gripBulb:K2_DestroyActor() end) end
+            gripBulb=nil
+            log("grip bulb: %s",tostring(err))
+        end
+    end
     if not shown then log("held: visibility unavailable: %s", tostring(reason)) end
     vlog("held: showing %s on %s%s", short(w.mesh), tostring(w.attach), onBone and (" (hand bone " .. socketName .. ")") or " (hold point)")
 end
@@ -2429,7 +2463,7 @@ travel.rewards=require("rewards")({send=send,log=log,valid=isvalid,asset=findObj
 function travel.character(p)
     return isvalid(p) and class_name(p)=="BP_HolidayCharacter_C"
 end
-travel.dialogue=require("dialogue")({valid=isvalid,send=send,log=log,defer=ExecuteInGameThread,
+travel.dialogue=require("dialogue")({valid=isvalid,send=send,log=log,asset=findObj,defer=ExecuteInGameThread,
     canTalkToChuck=function(now,pawn)
         return connected and travel.role=="host" and travel.map=="TutHome" and
             travel.peer==travel.map and travel.scenes.canTalkToChuck(now,pawn)
@@ -2499,7 +2533,7 @@ function travel.tick()
     if key ~= travel.map then
         -- Old world objects can already be tearing down.
         if travel.map ~= "-" and key ~= "-" then
-            puppet, heldVisual = nil, nil
+            puppet, heldVisual, gripBulb = nil, nil, nil
         end
         travel.reset()
         travel.map = key
@@ -2832,12 +2866,29 @@ on_tick = function()
             if together and travel.map=="Suburb01" then
                 local ok,value=pcall(travel.dialogue.private,now,travel.map,pawn,campaign.unlocked)
                 private=ok and value
+                if not ok and travel.noraError~=value then
+                    travel.noraError=value
+                    log("Nora interaction: %s",tostring(value))
+                end
             end
             local success,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),pawn,target,together,private)
-            pcall(travel.scenes.presentation,now,not town.host(),false,pawn,private)
+            -- Nora owns an interactive HUD transition, not a passive film.
+            pcall(travel.scenes.presentation,now,not town.host() and not private,false,pawn,false)
             if success and hide then
                 hideProxy=true
-                if puppet then remove_puppet() end
+                if travel.map=="Suburb01" then
+                    -- Keep the native dialogue component alive through Wwise's
+                    -- end-of-event callback. Never respawn a Bean in the shot.
+                    if safeProxy(puppet) and not puppet.bHidden then
+                        anim.conversation=true
+                        puppet:SetActorHiddenInGame(true)
+                        destroy_held_visual()
+                        heldDirty=true
+                    end
+                elseif puppet then remove_puppet() end
+            elseif success and anim.conversation and safeProxy(puppet) then
+                puppet:SetActorHiddenInGame(false)
+                anim.conversation=nil
             elseif not success and travel.sceneError~=hide then
                 travel.sceneError=hide
                 log("scene sync: %s",tostring(hide))
@@ -2883,6 +2934,9 @@ on_tick = function()
         if hideProxy or not together then return end
         update_puppet()
         if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet,heldVisual) end
+        if isvalid(gripBulb) and isvalid(puppet) and gripBulb.bHidden~=puppet.bHidden then
+            gripBulb:SetActorHiddenInGame(puppet.bHidden)
+        end
     end)
     if not ok and tostring(err) ~= lastErr then lastErr = tostring(err); log("tick error: %s", lastErr) end
 end
@@ -2919,4 +2973,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v0.0.39")
+log("loaded v0.0.40")

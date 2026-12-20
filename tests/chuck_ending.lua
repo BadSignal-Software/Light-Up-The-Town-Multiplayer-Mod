@@ -68,11 +68,18 @@ packet(1.5)
 assert(audio==0)
 dispatch()
 for i=6,124 do packet(i*.3) end
-assert(audio==1 and started==1 and locks==0 and not pending)
+assert(audio==1 and started==1 and locks==1 and not pending)
 pawn.ForceLetPlayerOpenMap=true
 packet(37.5)
 assert(not pawn.CanOpenMap and not pawn.ForceLetPlayerOpenMap)
+playing=false
+packet(38.2)
+assert(locks==0,"stale host clock kept guest locked")
+playing=true
+packet(38.6)
+assert(locks==1)
 s.reset()
+assert(locks==0)
 assert(pawn.CanOpenMap and pawn.ForceLetPlayerOpenMap)
 playing=false
 host=true

@@ -22,8 +22,17 @@ return function(api)
         id=id:lower()
         return id=="nora_interact_heybean" or id=="nora_interact_iwouldlovethat" or id=="bean_interact_dadmakinglights"
     end
+    local function distance(a,b) return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2 end
     function D.private(now,key,pawn,unlocked)
-        if key~="Suburb01" or unlocked or not api.valid(pawn) then return false end
+        if key~="Suburb01" or not api.valid(pawn) then return false end
+        if unlocked and not state.noraEnd then return false end
+        if api.asset and not state.warmed then
+            state.warmed=true
+            for _,lineID in ipairs({"nora_interact_heybean","bean_interact_dadmakinglights","nora_interact_iwouldlovethat"}) do
+                local event="Play_"..lineID
+                api.asset("/Game/WwiseAudio/Events/Default_Work_Unit/"..event.."."..event)
+            end
+        end
         if now>=(state.checkNora or 0) then
             state.checkNora=now+0.12
             local nora=FindFirstOf("Character_Nora_C")
@@ -32,14 +41,31 @@ return function(api)
                 and distance(nora:K2_GetActorLocation(),pawn:K2_GetActorLocation())<1000^2 then
                 state.privateUntil=now+0.6
             end
-            if state.privateUntil and now<state.privateUntil then
+            if state.noraEnd or (state.privateUntil and now<state.privateUntil) then
                 local tip=FindFirstOf("UI_CheerMeterTut_C")
-                if api.valid(tip) and tip:IsVisible() then state.privateUntil=now+0.4 end
+                if api.valid(tip) and tip:IsVisible() then
+                    state.privateUntil=now+0.4
+                    state.noraEnd=nil
+                elseif state.noraEnd and now-state.noraEnd>=9 then
+                    -- Only recover the local pawn after the last spoken line.
+                    -- Never advance a live conversation or dismiss an open menu.
+                    local own=pawn.DialogueComponent
+                    if now-state.noraEnd>25 or pawn.CanMove==true then
+                        state.noraEnd=nil
+                    elseif pawn.CanMove==false and pawn["Cinematic Mode"]~=true
+                        and api.valid(own) and api.valid(voice) and not own.IsSpeaking and not voice.IsSpeaking
+                        and not own.InConversation and not voice.InConversation
+                        and not pawn:GetValidStackableWidgetExists()
+                        and distance(nora:K2_GetActorLocation(),pawn:K2_GetActorLocation())<1000^2 then
+                        state.noraEnd=nil
+                        pawn:SetMovementEnabled(true)
+                        api.log("restored movement after Nora's final line")
+                    end
+                end
             end
         end
         return now<(state.privateUntil or 0)
     end
-    local function distance(a,b) return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2 end
     local function blocked(name)
         return not state.host and name=="Character_Chuck_C"
     end
@@ -86,6 +112,9 @@ return function(api)
         local name=unwrap(id):ToString()
         if not line(name) then return end
         if introduction(state.key,name) then
+            if speaker=="Character_Nora_C" and name:lower()=="nora_interact_iwouldlovethat" then
+                state.noraEnd=now
+            end
             state.privateUntil=now+1
             state.talk,state.first=nil,nil
             return

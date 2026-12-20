@@ -56,13 +56,18 @@ assert(prompt.opacity==0.72)
 bean["Cinematic Mode"]=false
 local dialogue=dofile(scripts.."dialogue.lua")(api)
 local key="Suburb01"
+local warmed={}
+api.asset=function(path) warmed[path]=true end
 dialogue.tick(0,key,false,bean,nil,true)
 keys[Key.E]()
 now=.25
 dialogue.tick(now,key,false,bean,nil,true)
 assert(calls==1)
 hooks.PlayDialogueFromID(voice,object("nora_interact_heybean"))
+voice.IsSpeaking=true
 assert(#wire==0 and dialogue.private(now,key,bean,false))
+assert(warmed["/Game/WwiseAudio/Events/Default_Work_Unit/Play_nora_interact_heybean.Play_nora_interact_heybean"])
+voice.IsSpeaking=false
 assert(scenes.tick(now,key,false,bean,nil,true,true))
 assert(#wire==1 and wire[1]=="CAMP2\tpresence\tSuburb01\taway")
 local remote=dofile(scripts.."scenes.lua")(api)
@@ -76,6 +81,25 @@ now=3
 hooks.CharacterInteracted(voice,bean)
 hooks.PlayDialogueFromID(voice,object("nora_interact_otis"))
 assert(wire[3]:match("CAMP2\tvoice\tSuburb01"))
+now=5
+hooks.PlayDialogueFromID(voice,object("nora_interact_iwouldlovethat"))
+bean.CanMove=false
+bean.DialogueComponent={}
+function bean:GetValidStackableWidgetExists() return self.menu end
+function bean:SetMovementEnabled(v) self.CanMove=v end
+voice.InConversation=true
+dialogue.private(15,key,bean,false)
+assert(not bean.CanMove)
+voice.InConversation=false
+bean.menu=true
+dialogue.private(16,key,bean,false)
+assert(not bean.CanMove)
+bean.menu=false
+dialogue.private(17,key,bean,false)
+assert(bean.CanMove)
+bean.CanMove=false
+dialogue.private(18,key,bean,false)
+assert(not bean.CanMove,"recovery ran twice")
 
 local picked,spawned,actors={},0,{}
 local localGuest=true
