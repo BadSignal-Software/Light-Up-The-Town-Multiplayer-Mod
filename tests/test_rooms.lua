@@ -116,6 +116,18 @@ end
 local host=widget()
 host.WidgetTree=widget()
 host.WidgetTree.RootWidget=widget()
+local function titleChild(class,visibility)
+    local w=widget()
+    function w:GetClass()
+        return {GetFName=function() return {ToString=function() return class end} end}
+    end
+    w.visibility=visibility
+    return w
+end
+local native="UI_LUTT_Button_Generic_C"
+local title={titleChild(native,4),titleChild(native,0),titleChild(native,1),titleChild("Image",4)}
+function host.WidgetTree.RootWidget:GetChildrenCount() return #title end
+function host.WidgetTree.RootWidget:GetChildAt(i) return title[i+1] end
 FindAllOf=function(k) if k==mode then return {host} end end
 StaticFindObject=function(s) return widgets[s] or (s:find("^/Script/") and s or nil) end
 StaticConstructObject=widget
@@ -134,7 +146,21 @@ local function step(s)
 end
 step()
 step("multiplayer")
+assert(title[1].visibility==2 and title[2].visibility==2)
+assert(title[3].visibility==1 and title[4].visibility==4)
+title[1].visibility=4 -- mouse motion restores a native button
+title[5]=titleChild(native,0) -- late Mods button
+step()
+assert(title[1].visibility==2 and title[5].visibility==2)
+step("Close")
+assert(title[1].visibility==4 and title[2].visibility==0 and title[5].visibility==0)
+keys[0x74]();step()
+assert(title[1].visibility==2)
+keys[27]();step()
+assert(title[1].visibility==4 and title[3].visibility==1)
+step("multiplayer")
 step("Host game")
+assert(title[1].visibility==2)
 step("Show nametags   on")
 assert(not r.tags)
 assert(not rooms(dir,error,function() end,function() end).tags,"nametag choice lost")
@@ -188,6 +214,7 @@ step("Start game")
 assert(files[dir.."room.command"]==new.."\tGO\tabcd\n")
 mode=nil
 step()
+assert(title[1].visibility==4 and title[2].visibility==0)
 host=widget()
 host.WidgetTree=widget()
 host.WidgetTree.RootWidget=widget()
