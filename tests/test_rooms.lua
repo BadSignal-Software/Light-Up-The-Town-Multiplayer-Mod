@@ -110,6 +110,11 @@ local function widget()
     function w:GetContent() return self.child end
     function w:SetContent(c) self.child=c end
     function w:SetText(s) self.caption=s end
+    function w:SetColorAndOpacity(v)
+        assert(not self.tint,"rewrote live text colour")
+        self.tint=v
+    end
+    function w:SetBrushColor(v) self.fill=v end
     function w:AddChild(c) return widget() end
     return setmetatable(w,{__index=function(_,k) if k:match("^Set") then return function() end end end})
 end
@@ -161,7 +166,28 @@ assert(title[1].visibility==4 and title[3].visibility==1)
 step("multiplayer")
 step("Host game")
 assert(title[1].visibility==2)
-step("Show nametags   on")
+local function checkFill(caption,green)
+    for _,w in pairs(widgets) do
+        if w.fill and w.child and w.child.caption==caption then
+            assert((w.fill.G>w.fill.R)==green,caption)
+            return
+        end
+    end
+    error(caption)
+end
+checkFill("Nametags     ON",true)
+checkFill("Nametags     OFF",false)
+checkFill("Public room     Make private",true)
+checkFill("Private room     Make public",false)
+local built=n
+for _=1,50 do
+    step("Nametags     ON");assert(not r.tags)
+    step("Private room     Make public");assert(r.visibility=="public")
+    step("Nametags     OFF");assert(r.tags)
+    step("Public room     Make private");assert(r.visibility=="private")
+end
+assert(n==built,"toggle created extra widgets")
+step("Nametags     ON")
 assert(not r.tags)
 assert(not rooms(dir,error,function() end,function() end).tags,"nametag choice lost")
 unavailable=true
@@ -210,6 +236,19 @@ files[root.."room.request"]=nil
 files[dir.."room.status"]=new.."\tlobby\thost\t123456\tBean 2\tOtter\t7\t-\t3\tjoined\tabcd\tprivate\t-"
 step()
 assert(not files[root.."room.request"])
+step("Private room     Make public")
+assert(files[dir.."room.command"]==new.."\tpublic\tabcd\n")
+assert(r.visibility=="private","changed privacy before relay confirmation")
+files[dir.."room.command"]=nil
+files[dir.."room.status"]=files[dir.."room.status"]:gsub("private","public")
+step()
+assert(r.visibility=="public")
+step("Public room     Make private")
+assert(files[dir.."room.command"]==new.."\tprivate\tabcd\n")
+files[dir.."room.command"]=nil
+files[dir.."room.status"]=files[dir.."room.status"]:gsub("public","private")
+step()
+assert(r.visibility=="private")
 step("Start game")
 assert(files[dir.."room.command"]==new.."\tGO\tabcd\n")
 mode=nil

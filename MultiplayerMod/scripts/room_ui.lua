@@ -7,15 +7,20 @@ return function(R,log)
     local revision,scanAt,clicked=-1,0,0
     local ink="233449"
     local cream="FFF8E7"
-    local primary="176457"
-    local honey="FFD17A"
-    local secondary="D0E3F7"
+    local primary="275A91"
+    local honey="FFCB66"
+    local secondary="CAB6FA"
+    local ice="9DE4EC"
+    local enabled="147348"
+    local disabled="AE3748"
     local coral="FFD1C5"
     local neutral="F7F4EB"
     local function captionColor(fill)
-        return fill==primary and "FFFFFF" or fill==coral and "832C26" or ink
+        if fill==primary or fill==enabled or fill==disabled then return "FFFFFF" end
+        return fill==coral and "832C26" or ink
     end
-    local hoverFill={[primary]="227967",[honey]="FFDF9F",[secondary]="E6F2FF",[coral]="FFB4A4"}
+    local hoverFill={[primary]="346AAB",[honey]="FFE096",[secondary]="DECEFF",
+        [ice]="C2F6FA",[coral]="FFB4A4"}
     local function valid(w)
         return w and w:IsValid()
     end
@@ -266,25 +271,22 @@ return function(R,log)
             if e.title~=s then resolve(e.root):SetText(FText(s));e.title=s end
             if k then labels[k]=e.root end
         end
+        -- Cache each style separately. Never rewrite a reused caption's
+        -- FSlateColor or swap its brush as part of a settings change.
         local function bind(e,title,fill,fn)
             if e.caption and title~=e.title then
                 resolve(e.caption):SetText(FText(title))
                 e.title=title
             end
-            if e.base~=fill and e.caption then
-                resolve(e.caption):SetColorAndOpacity({SpecifiedColor=color(captionColor(fill)),ColorUseRule=0})
-            end
-            if e.base~=fill or e.over then resolve(e.id):SetBrushColor(color(fill)) end
-            e.base,e.over=fill,false
-            clicks[#clicks+1]={id=e.id,run=fn,base=fill,entry=e,over=false}
+            clicks[#clicks+1]={id=e.id,run=fn,base=fill,entry=e,over=e.over or false}
         end
         local function big(s,fill,fn)
-            local e=row("big",function() return action(c,s,fill,584) end)
+            local e=row("big"..fill,function() return action(c,s,fill,584) end)
             bind(e,s,fill,fn)
         end
         local function pair(a,b,fa,fb,x,y,bin)
             x,y=x or neutral,y or primary
-            local e=row(bin and "slot" or "pair",function()
+            local e=row((bin and "slot" or "pair")..x..y,function()
                 local h=new(c,"HorizontalBox")
                 local left,l=action(c,a,x,bin and 496 or 282)
                 local right,r=action(c,b,y,bin and 68 or 282)
@@ -307,15 +309,33 @@ return function(R,log)
         local function back() change("home") end
         local function cmd(s) return function() R.command(s) end end
         line("LIGHT UP THE TOWN",16,nil,"346458")
+        local function toggle(kind,on,yes,no,width,fn)
+            -- Build both states together. A click only changes visibility.
+            local pair=row(kind,function()
+                local stack=new(c,"VerticalBox")
+                local a,positive=action(c,yes,enabled,width)
+                local b,negative=action(c,no,disabled,width)
+                add(stack,a,0,0,2)
+                add(stack,b,0,0,2)
+                positive.root,negative.root=path(a),path(b)
+                return stack,{positive=positive,negative=negative}
+            end)
+            local active=on and pair.positive or pair.negative
+            if pair.current~=active then
+                local inactive=on and pair.negative or pair.positive
+                resolve(inactive.root):SetVisibility(1)
+                resolve(active.root):SetVisibility(0)
+                pair.current=active
+            end
+            bind(active,active.title,active.base,fn)
+        end
         local function tags()
-            local title="Show nametags   "..(R.tags and "on" or "off")
-            local fill=R.tags and "C5E7D6" or neutral
-            local e=row("tags",function() return action(c,title,fill,416) end)
-            bind(e,title,fill,R.toggle)
+            toggle("tags",R.tags,"Nametags     ON","Nametags     OFF",416,R.toggle)
         end
         local function visibility()
             local target=R.visibility=="public" and "private" or "public"
-            big("Room is "..R.visibility.."     Make "..target,secondary,function()
+            local public=R.visibility=="public"
+            toggle("access",public,"Public room     Make private","Private room     Make public",584,function()
                 if R.phase=="idle" then R.visibility=target;change("host") else R.command(target) end
             end)
         end
@@ -376,7 +396,7 @@ return function(R,log)
             end,neutral,coral)
         elseif R.phase=="idle" and screen=="start" then
             line("Create room",32)
-            line("Slot "..R.slot.."     "..R.visibility,20)
+            line("Slot "..R.slot.."     "..R.visibility,20,nil,R.visibility=="public" and enabled or disabled)
             pair("Back","Create room",function() change("saves") end,function()
                 if R.command("host",R.choice) then back() end
             end)
@@ -411,7 +431,7 @@ return function(R,log)
                 ready="Waiting for your friend",playing="Playing together"}
             line(titles[R.phase] or "Multiplayer",28)
             if R.code~="-" then
-                big("Copy code     "..R.code:sub(1,3).."  "..R.code:sub(4),honey,cmd("COPY"))
+                big("Copy code     "..R.code:sub(1,3).."  "..R.code:sub(4),ice,cmd("COPY"))
             end
             line("",16,"self")
             line("",16,"peer")
@@ -579,9 +599,17 @@ return function(R,log)
             local w=resolve(e.id)
             if w then
                 local over=w:IsHovered()
-                if over and click then e.run();return end
+                if over and click then
+                    e.run()
+                    scanAt=0
+                    return
+                end
                 if over~=e.over then
-                    w:SetBrushColor(color(over and (hoverFill[e.base] or "FFFFFF") or e.base))
+                    if e.base==enabled or e.base==disabled then
+                        w:SetRenderOpacity(over and 0.88 or 1)
+                    else
+                        w:SetBrushColor(color(over and (hoverFill[e.base] or "FFFFFF") or e.base))
+                    end
                     e.over,e.entry.over=over,over
                 end
             end
