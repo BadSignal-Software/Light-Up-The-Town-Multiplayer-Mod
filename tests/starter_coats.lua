@@ -154,6 +154,7 @@ local CFG={sync_held_item=true,held_show=true}
 local puppet,puppetBornAt={},-2
 local lastIdent,lastHeldKey,lastDetectAt="lights","lights",0
 local heldWanted,heldRetryAt,heldDirty={},0,false
+local heldBadMesh,heldVisual,throws={},{},{tool=function() return false end}
 local function isvalid(a) return a~=nil end
 local function build_held_visual() builds=builds+1 end
 ]]..extract("refreshWardrobeHands").."\n"..extract("update_held_visual")..[[

@@ -58,4 +58,11 @@ assert(#placed==4 and placed[4][1]==g and not placed[4][21])
 queue(cable("5:6:7:8",root,140,"throw"),true)
 step(1)
 assert(flights==1 and #placed==5)
+-- A release that the network has already coalesced with its refinement.
+queue(cable("6:7:8:9",root,150,nil),false,true)
+step(1)
+assert(flights==2 and #placed==5)
+now=now+.2
+step(1)
+assert(#placed==6)
 print("String preview coalescing and fallback passed")

@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.0-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.1-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,17 +9,19 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.0
+## What's in LUTTNet 1.4.1
 
-Use **1.4.0 on both PCs**. This update uses the existing room relay.
+Use **1.4.1 on both PCs** and update Mod Manager to **1.1.1** for the companion pause-menu change. This update uses the existing room relay.
 
 - **Bellflower Hardware** in Midtown opens separately for each player. The other Bean disappears during the introduction. Your friend can keep playing and enter the shop later.
 - **Yellowwood Drive** puts the two Beans side by side on the slope, with a short stagger in their steps. This only changes how the walk looks during the scene.
-- **String lights** hang from one paw with a single bulb in the other. The remote bundle swings with turns and throws. The flying bulb follows a short visual arc to the confirmed landing point, then the placed strand settles.
+- **String lights** have a larger leading bulb connected to the bundle by a hanging wire. The remote player uses a stable bundle size and checks for colour changes even when the game reuses a tool. Neon and lantern strings have their own tips.
+- **Throws** use the aim point when available to start a visual arc with the arm animation. The confirmed placement determines where the strand lands. Without an aim point the arc starts when the placement arrives.
+- **Pause menus** use the current widget tree for multiplayer controls. This addresses a potential crash when a menu is replaced or closed during play.
 - **Full cheer** still awards coins through the host. Guests get a visual copy of the burst and the coins on the ground. Collected coins disappear without paying out twice.
 - **Greetings** use **E** within 2.5 metres of your friend. There is no on-screen prompt. A nearby interaction takes priority. Both players can hear the greeting.
 
-Players have reported working NPC dialogue, shared story scenes, decoration placement and deletion through Yellowwood Drive. The new changes still need a two-PC playtest.
+Players have confirmed independent Bellflower introductions on 1.4.0. The new light visuals and crash changes still need a two-PC playtest.
 
 ## Deadline To Full Release
 
@@ -92,7 +94,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-For **1.4.0**, test Bellflower with the host entering first, then with the guest entering first on a fresh save. Check that the other player keeps control, the scene plays once per player and both can move, turn and interact afterwards. Compare both views of the Yellowwood walk, warm white and multicolour throws, collected coins and greetings inside and outside 2.5 metres.
+For **1.4.1**, switch repeatedly between warm white, multicolour, neon and both lantern sizes on each PC. Check the bulb, wire, throw and landing from the other player's view. Cut and replace a strand, equip a prop, then try the lights again after changing maps. Open and close pause several times between shop purchases and check both players can still move and decorate.
 
 The [earlier test report and two-PC checklist](docs/release-testing.md) covers the tutorial and save recovery.
 
