@@ -204,8 +204,29 @@ env.cache[pin.id]={confirmed=true}
 t.advance(30.8)
 assert(t.pinned==nextPin and not t.flight and bulb.parent==nil and bulb.pos.X==1050,
     "hand-off between adjacent spans flashed an empty lead")
+-- Carry on through two more throws when the game has no new hand GUID.
+-- A repeated previous socket must not steal a landing in progress.
+for i=1,2 do
+    local x=1050+i*400
+    local start=31+i
+    local id="span"..i
+    assert(t.launch({id,[13]=x,[14]=40,[15]=140},start))
+    t.advance(start+.6)
+    t.advance(start+.61)
+    assert(t.flight and bulb.pos.X==x)
+    env.cache[id]={confirmed=true}
+    env.heldWanted.pin={id="lead",X=x,Y=40,Z=140}
+    t.advance(start+.65)
+    assert(t.pinned and not t.flight and bulb.pos.X==x and not bulb.parent)
+end
+for i=1,1800 do
+    local now=34+i/30
+    t.advance(now)
+    t.strand.update(t.wire,now,{X=i/2,Y=15,Z=40},bulb.pos,true,0,true,true)
+    assert(not bulb.parent and bulb.pos.X==1850 and t.wire.count>0 and not t.wire.hidden)
+end
 env.heldWanted.pin=nil
-t.advance(31)
+t.advance(95)
 assert(not t.pinned and bulb.parent==mesh)
 env.heldWanted.palette="neon:ht"
 env.build_held_visual()

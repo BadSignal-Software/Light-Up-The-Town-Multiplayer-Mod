@@ -1,4 +1,4 @@
--- LUTTNet v1.4.6 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.7 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -1128,6 +1128,7 @@ local function mark_dirty(self, guidP, deleting)
     if applying then return end
     local ok, g = pcall(function() return guidStr(guidP:get()) end)
     if not ok then return end
+    if deleting and throws.draw and throws.draw.id==g then throws.draw.removed=true end
     -- A cut can immediately follow a placement or a bulk style update.
     -- Never suppress the removal of a known GUID. Confirm it after the hook.
     local cutting = deleting == true and (lastCore[g]~=nil or (checks[g] and checks[g].swing))
@@ -1148,12 +1149,26 @@ end
 
 -- The held GUID can advance before the old hand record is retired.
 -- Keep only plain numbers from the manager, never a live actor or struct.
-function throws.trackDraw(f,now)
+function throws.trackDraw(f,held)
     if not f[18] or not f[18]:find("/Cables/StringLights/",1,true) then return end
     local p=throws.strand.point({X=tonumber(f[7]),Y=tonumber(f[8]),Z=tonumber(f[9])})
     if not p or (p.X==0 and p.Y==0 and p.Z==0) then return end
-    p.id,p.seen=f[1],now
-    throws.draw=p
+    p.id=f[1]
+    local previous=throws.draw
+    if previous and previous.id==p.id then
+        p.held,p.removed=previous.held,previous.removed
+    end
+    if held==p.id then
+        p.held=true
+        -- A new held GUID also starts a line when the camera skips
+        -- the throw montage. Never re-arm from the cut row itself.
+        if throws.snipped and throws.snipped~=p.id then throws.snipped=nil end
+    end
+    local hit=throws.cast and throws.cast.hit
+    if hit and (hit.X-p.X)^2+(hit.Y-p.Y)^2+(hit.Z-p.Z)^2<100^2 then p.held=true end
+    -- A cancelled hand record can remain in the manager for several scans.
+    -- Keep it out of the save stream without turning the wire back on.
+    if not throws.snipped then throws.draw=p end
     throws.previews=throws.previews or {}
     local last={x=tonumber(f[13]),y=tonumber(f[14]),z=tonumber(f[15])}
     throws.previews[p.id]=last
@@ -1161,6 +1176,37 @@ function throws.trackDraw(f,now)
         local pos=getPawn():K2_GetActorLocation()
         last.atHand=(last.x-pos.X)^2+(last.y-pos.Y)^2+(last.z-pos.Z)^2<=105^2
     end)
+end
+
+function throws.cutDraw()
+    local held=held_guid()
+    throws.snipped=(held and held~=ZERO_GUID and held) or (throws.draw and throws.draw.id) or "cut"
+    throws.draw,throws.cast,throws.snip=nil,nil,nil
+    throws.waiting=nil
+end
+
+-- A completed span and the free lead are different things. The next
+-- preview GUID can be late or absent. Carry its socket as visual state
+-- only, using the end opposite the previous lamp even on reversed rows.
+function throws.continueDraw(f,now)
+    local cast=throws.cast
+    if not cast or now-cast.at>3 or not f[18] or not f[18]:find("/Cables/StringLights/",1,true) then return end
+    local start=throws.strand.point({X=tonumber(f[7]),Y=tonumber(f[8]),Z=tonumber(f[9])})
+    local finish=throws.strand.point({X=tonumber(f[13]),Y=tonumber(f[14]),Z=tonumber(f[15])})
+    if not start or not finish then return end
+    local function dist(a,b)
+        return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2
+    end
+    local from=cast.from
+    if from and dist(from,finish)<dist(from,start) then start,finish=finish,start end
+    if not from and cast.hit and dist(cast.hit,start)<dist(cast.hit,finish) then finish=start end
+    if not ((from and (from.id==f[1] or dist(from,start)<30^2))
+        or (cast.hit and dist(cast.hit,finish)<100^2)) then return end
+    if finish.X==0 and finish.Y==0 and finish.Z==0 then return end
+    local current=throws.draw
+    if current and current.id~=f[1] and current.id~="lead" then return end
+    finish.id="lead"
+    throws.draw,throws.cast=finish,nil
 end
 
 local function hand_preview(f, pawn, info)
@@ -1313,7 +1359,7 @@ local function flush_dirty()
             local read, reason = pcall(function()
                 local info = v:get()
                 if g==held and g~=ZERO_GUID and objPath(info[F.class]):find("Cable",1,true) then
-                    throws.trackDraw(split_tab(core_of(info,g)),now)
+                    throws.trackDraw(split_tab(core_of(info,g)),held)
                     deferredHeld=g
                     return
                 end
@@ -1342,7 +1388,7 @@ local function flush_dirty()
                     -- The drag adjustments can arrive before the pawn's
                     -- new GUID. Let them bridge that gap without placing it.
                     if drag and not old and (not held or held==ZERO_GUID) then
-                        throws.trackDraw(f,now)
+                        throws.trackDraw(f,held)
                     end
                     present[g], ready[g] = nil, nil
                     dirty[g] = now
@@ -1372,9 +1418,16 @@ local function flush_dirty()
     if not ok then return log("flush error: %s", tostring(err)) end
     if throws.previews then
         for id in pairs(throws.previews) do
-            if id~=held and (found[id] or not present[id] and not dirty[id]) then
-                throws.previews[id]=nil
-                if throws.draw and throws.draw.id==id then throws.draw=nil end
+            if id~=held and (found[id] or not present[id] and (ready[id] or not dirty[id])) then
+                local pin=throws.draw
+                if pin and pin.id==id then
+                    if found[id] then throws.draw=nil
+                    elseif pin.removed then throws.cutDraw()
+                    elseif not pin.held then throws.draw=nil end
+                end
+                -- Preserve the last hand position across a missing row.
+                -- Its reappearance is not a new placement.
+                if not throws.draw or throws.draw.id~=id then throws.previews[id]=nil end
             end
         end
     end
@@ -1405,6 +1458,7 @@ local function flush_dirty()
         refreshing[g] = nil
         if e then
             local f, old = e.fields, cache[g]
+            if not old and f[2]:find("Cable",1,true) then throws.continueDraw(f,now) end
             clean_parent(f, present)
             local core = table.concat(f, "\t", 1, 19)
             if retry then
@@ -1612,6 +1666,7 @@ end
 local function reset_throws()
     if throws.flight or throws.pinned then throws.land() end
     throws.draw,throws.previews=nil,nil
+    throws.cast,throws.snip,throws.snipped=nil,nil,nil
     throws.aim,throws.lastAim,throws.refreshAt,throws.emptyAt=nil,nil,nil,nil
     throws.index, throws.pos, throws.last, throws.pending = nil, nil, nil, nil
     throws.sent, throws.waiting, throws.kick = nil, nil, nil
@@ -1659,6 +1714,7 @@ local function observe_throw()
             throws.sent = now
             watch_props()
             local msg=string.format("T\t%d\t%.3f", index or 1, tonumber(rate) or 1)
+            local impact
             -- The hit is only a visual prediction. Placement still requires
             -- the manager's confirmed anchors, even if the aim changes.
             pcall(function()
@@ -1666,9 +1722,11 @@ local function observe_throw()
                 if not hit or hit.bBlockingHit==false then return end
                 local p=throws.strand.point(hit.ImpactPoint)
                 if p and (p.X~=0 or p.Y~=0 or p.Z~=0) then
+                    impact=p
                     msg=msg..string.format("\t%.1f\t%.1f\t%.1f",p.X,p.Y,p.Z)
                 end
             end)
+            throws.startCast(now,impact,ok and guid,started)
             send(msg)
             vlog("-> throw %s", throws.names[index or 1])
         end
@@ -1868,8 +1926,12 @@ local function set_held_wanted(f)
         if f[2] == heldLights and f[14] and #f[14]>0 and #f[14] <= 256 then heldWanted.palette = f[14] end
         if throws.tool(heldWanted) then
             if f[15] and #f[15]<=48 and f[15]:match("^%w+$") then heldWanted.style=f[15] end
-            if f[16] and #f[16]<=48 and f[16]~=ZERO_GUID and
-                f[16]:match("^%-?%d+:%-?%d+:%-?%d+:%-?%d+$") then
+            if f[16]=="cut" then
+                throws.aim,throws.lastAim=nil,nil
+                for _,event in ipairs(throws.queue or {}) do event.aim=nil end
+                if throws.pinned or (throws.flight and not throws.flight.id) then throws.land() end
+            elseif f[16] and #f[16]<=48 and f[16]~=ZERO_GUID and
+                (f[16]=="lead" or f[16]:match("^%-?%d+:%-?%d+:%-?%d+:%-?%d+$")) then
                 local pin=throws.strand.point({X=tonumber(f[17]),Y=tonumber(f[18]),Z=tonumber(f[19])})
                 if pin and (pin.X~=0 or pin.Y~=0 or pin.Z~=0) then
                     pin.id=f[16]
@@ -2182,7 +2244,7 @@ function throws.launch(f,now)
     -- KeepWorld on all three channels. While attached, the animated hand
     -- can overwrite world movement after the network tick.
     gripBulb:K2_DetachFromActor(1,1,1)
-    throws.flight={id=f[1],start=now,duration=duration,x=p.X,y=p.Y,z=p.Z,previous=pin and pin.id,
+    throws.flight={id=f[1],start=now,duration=duration,x=p.X,y=p.Y,z=p.Z,previous=pin,
         dx=dx,dy=dy,dz=dz,height=math.min(75,d*0.11),toX=x,toY=y,toZ=z}
     return duration
 end
@@ -2208,7 +2270,10 @@ function throws.advance(now,hidden)
     -- The next segment may already be in hand when the previous span
     -- settles. Transfer directly to the new socket without flashing an
     -- empty lead for a frame between the two.
-    if not b or (b.landed and pin and pin.id~=b.previous and
+    local oldPin=b and b.previous
+    local changed=pin and (not oldPin or pin.id~=oldPin.id or
+        (pin.X-oldPin.X)^2+(pin.Y-oldPin.Y)^2+(pin.Z-oldPin.Z)^2>1)
+    if not b or (b.landed and changed and
         (not b.id or (placed and placed.confirmed))) then
         if pin and not throws.aim then
             local old=throws.pinned
@@ -2522,6 +2587,35 @@ local heldNeedsDescribe = false
 local heldTries, heldDescribeAt = 0, 0
 local EMPTY_IDENT = "-|-"
 
+-- UE4SS key callbacks only flag input. The game still performs the cut.
+pcall(RegisterKeyBind,Key.X or 0x58,function()
+    if connected and throws.tool(heldDesc) then throws.snip=true end
+end)
+
+function throws.startCast(now,hit,guid,started)
+    if not throws.tool(heldDesc) or (throws.snipped and not started and guid==throws.snipped) then return end
+    throws.snipped=nil
+    throws.cast={at=now,hit=hit,from=throws.draw,guid=guid}
+end
+
+function throws.drawPin(now)
+    local cast=throws.cast
+    if cast and now-cast.at>3 then throws.cast=nil
+    elseif cast and cast.hit and now-cast.at>=.25 and not cast.predicted and
+        (not throws.draw or (cast.from and throws.draw.id==cast.from.id)) then
+        -- A hit alone is not an attachment. Wait for the pawn to report
+        -- a release if its new cable isn't available in the manager yet.
+        local held=held_guid()
+        if (held and held~=ZERO_GUID and (not cast.from or held~=cast.from.id))
+            or (throws.last and throws.last~=ZERO_GUID and throws.last~=cast.guid) then
+            local p=cast.hit
+            throws.draw={id="lead",X=p.X,Y=p.Y,Z=p.Z}
+            cast.predicted=true
+        end
+    end
+    return throws.draw
+end
+
 local function find_class(path)
     local ok, c = pcall(StaticFindObject, path)
     if ok and isvalid(c) then return c end
@@ -2690,6 +2784,7 @@ local function send_held(pawn)
     if not (CFG.sync_held_item and CFG.held_send) then return end
     local now = os.clock()
     if now - connectedAt < 4 then return end                 -- let the connection and the snapshot settle first
+    if throws.snip then throws.cutDraw() end
 
     -- Inspect the item identity independently of position heartbeats.
     if now - lastDetectAt >= 0.09 then
@@ -2731,18 +2826,23 @@ local function send_held(pawn)
     end
 
     local d = heldDesc
+    if not heldNeedsDescribe and not throws.tool(d) then
+        throws.draw,throws.cast,throws.snipped=nil,nil,nil
+    end
     local key, line
     if d then
         line = string.format("H\t%s\t%s\t%.3f\t%.3f\t%.3f\t%s\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f",
             d.kind, d.mesh, d.sx, d.sy, d.sz, d.attach, d.socket, d.lx, d.ly, d.lz, d.rp, d.ry, d.rr)
         -- The pin is transient H state, never a persistent EDIT2. Older
         -- clients ignore the tail. Movement comes from the puppet hand.
-        local pin=throws.tool(d) and throws.draw
-        if pin and now-pin.seen>1.1 and held_guid()~=pin.id then pin,throws.draw=nil,nil end
-        if d.palette or d.style or pin then line=line.."\t"..(d.palette or "") end
-        if d.style or pin then line=line.."\t"..(d.style or "") end
+        local pin=throws.tool(d) and throws.drawPin(now)
+        local cut=throws.tool(d) and throws.snipped
+        if d.palette or d.style or pin or cut then line=line.."\t"..(d.palette or "") end
+        if d.style or pin or cut then line=line.."\t"..(d.style or "") end
         if pin then
             line=line..string.format("\t%s\t%.2f\t%.2f\t%.2f",pin.id,pin.X,pin.Y,pin.Z)
+        elseif cut then
+            line=line.."\tcut"
         end
         key=line
     else
@@ -3431,4 +3531,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.6")
+log("loaded v1.4.7")

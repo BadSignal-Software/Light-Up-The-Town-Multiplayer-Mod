@@ -130,14 +130,15 @@ async def exercise(root, relay, url):
         assert read(h.dir / "luttnet_in.txt").splitlines()[1:] == ["WORLD\tMidtown", "P\t5\t4\t3\t2"]
         print("PASS locked host inbox at startup retains guest map and first position")
         for src, dst in ((h, g), (g, h)):
+            tool = ("H\tK\t/Game/Meshes/Decorations/HeldCableSK.HeldCableSK"
+                    "\t0.639\t0.639\t0.639\tObjectLeft\tNone\t0\t0\t0\t0\t0\t0\t\tWarmWhite")
             packets = ["WORLD\tTutHome", "P\t1\t2\t3\t4", "WORLD\tMidtown",
                        "CAMP2\tpresence\tMidtown\taway", "CAMP2\tpresence\tMidtown\tback",
                        "CAMP2\thello\tMidtown\t1", "T\t1\t1.000",
                        "T\t2\t1.250\t-314.1\t155.5\t20.0",
-                       "H\tK\t/Game/Meshes/Decorations/HeldCableSK.HeldCableSK"
-                       "\t0.639\t0.639\t0.639\tObjectLeft\tNone\t0\t0\t0\t0\t0\t0"
-                       "\t\tWarmWhite\t1:2:3:4\t-314.10\t155.50\t20.00",
-                       "P\t20\t40\t50\t90", "H\t-"]
+                       tool + "\t1:2:3:4\t-314.10\t155.50\t20.00",
+                       "P\t20\t40\t50\t90", tool + "\tlead\t800.00\t40.00\t200.00",
+                       "P\t100\t40\t50\t90", tool + "\tcut", "H\t-"]
             if src is h:
                 packets.append("CAMP2\tburst\tMidtown\t1:2:3:4,10,20,30,0,0,0,1")
             before = read(dst.dir / "luttnet_in.txt").splitlines()
