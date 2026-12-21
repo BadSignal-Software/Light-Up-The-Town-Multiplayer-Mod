@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.4-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.5-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,13 +9,15 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.4
+## What's in LUTTNet 1.4.5
 
-For this test, use **LUTTNet 1.4.4**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. The relay stays the same.
+For this test, use **LUTTNet 1.4.5**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. The relay stays the same.
 
-- **Neon** runs straight between each pair of synced anchors. Ordinary strings keep their hanging curves.
-- **Held lights** have a thicker lead that bows forward around the coat. The bundle reacts to hand movement and the regular tip bulb is about 12% larger.
-- **Throws** feed bulbs or lanterns out along the wire. Late placement updates adjust the tip in flight. The preview waits for the placed decoration, with a timeout for a missing update. The temporary bulbs never enter a save.
+- **Neon** hangs in a shallow vertical curve between its anchors. The shape comes from the distance between them so stray hand positions can't pull it sideways.
+- **Partly placed strings** send the first attachment with the held item. The other end follows the moving hand. The thicker wire droops more as the player walks away.
+- **Placement** stays separate from the preview. The first attachment and temporary bulbs belong to the held item until the player finishes the span or cancels.
+
+**Two-PC check** — In Midtown, attach the first end to a lamp and walk away for 20 seconds. Have the other player watch the hand and the lamp. Cancel and check for leftover lights, then repeat and place the second end. Swap roles and try neon, regular bulbs and lanterns.
 
 ### Earlier changes
 
@@ -104,7 +106,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-For **1.4.4**, place neon between the Midtown lamps in both directions and check the tube from the side. Follow both short and long throws until the bulbs settle. Check that the wire clears the coat during turns and that no bulbs remain after switching styles. Then join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
+For **1.4.5**, place neon between the Midtown lamps in both directions and check the tube from the side. Follow both short and long throws until the bulbs settle. Check that the wire clears the coat during turns and that no bulbs remain after switching styles. Then join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
 
 The [earlier test report and two-PC checklist](docs/release-testing.md) covers the tutorial and save recovery.
 

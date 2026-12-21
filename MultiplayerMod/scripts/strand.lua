@@ -79,7 +79,7 @@ local function tether(world,from,neon,api)
         c:SetMobility(2)
         c:SetCollisionEnabled(0)
         c.bEnableCollision=false
-        c.CableWidth=neon and 3.8 or 3.1
+        c.CableWidth=neon and 4.3 or 3.8
         c.CableLength=70
         c.bAttachStart=true
         c.bAttachEnd=true
@@ -109,7 +109,7 @@ function L.make(world,from,neon,api)
         if not api.valid(material) then material=api.asset("/Game/Meshes/Decorations/M_CableBase.M_CableBase") end
         local cls=api.carrier
         assert(api.valid(cls) and api.valid(shape) and api.class(shape)=="StaticMesh" and api.valid(material))
-        local width=neon and 0.038 or 0.031
+        local width=neon and 0.043 or 0.038
         wire.width=width
         for i=1,8 do
             local a=world:SpawnActor(cls,from,{Pitch=0,Yaw=0,Roll=0})
@@ -200,10 +200,10 @@ end
 
 -- Fit a hanging lead from the loop to the moving bulb. A spring on the
 -- middle of the lead lags turns and jumps. The two ends stay pinned.
-function L.update(wire,now,hand,bulb,jiggle,yaw,flying)
+function L.update(wire,now,hand,bulb,jiggle,yaw,flying,pinned)
     local dx,dy,dz=bulb.X-hand.X,bulb.Y-hand.Y,bulb.Z-hand.Z
     local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
-    if distance<2 or distance>5200 then return L.hide(wire,true) end
+    if distance<2 or distance>(pinned and 15000 or 5200) then return L.hide(wire,true) end
     local comp
     if wire.native then
         if not wire.parts[1]:IsValid() then return L.hide(wire,true) end
@@ -236,6 +236,13 @@ function L.update(wire,now,hand,bulb,jiggle,yaw,flying)
     local forward=lag.X*fx+lag.Y*fy
     local guard=math.min(27,distance*.55)
     local sag=math.min(flying and 45 or 25,distance*.32)
+    if pinned then
+        -- Gravity acts vertically. A nearly vertical run needs very
+        -- little slack even when the lamp is high above the player.
+        local drop=math.min(145,math.sqrt(dx*dx+dy*dy)*.16)
+        wire.drop=(wire.drop or sag)+(drop-(wire.drop or sag))*(1-math.exp(-10*dt))
+        sag=wire.drop
+    else wire.drop=nil end
     local n=wire.native and (wire.n or 8) or #wire.parts
     local points,length={hand},0
     for i=1,n do
@@ -249,7 +256,7 @@ function L.update(wire,now,hand,bulb,jiggle,yaw,flying)
         length=length+math.sqrt((q.X-p.X)^2+(q.Y-p.Y)^2+(q.Z-p.Z)^2)
     end
     if comp then
-        if not wire.drive then length=distance+math.min(jiggle and 17 or 5,distance*.30) end
+        if not wire.drive and not pinned then length=distance+math.min(jiggle and 17 or 5,distance*.30) end
         if math.abs(length-wire.length)>1 then
             comp.CableLength=length
             wire.length=length
