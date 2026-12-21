@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.7-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.8-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,15 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.7
+## What's in LUTTNet 1.4.8
 
-Use **LUTTNet 1.4.7**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. No relay update is needed.
+Use **LUTTNet 1.4.8**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. No relay update is needed.
+
+The other player should see a short wire from the spool in Bean's left hand to the bulb in the right. Each new throw keeps the previous attachment connected to the flying end. Once it lands, the loose string runs from the right hand to the newest attachment.
+
+**Two-PC check** - Watch the other player throw to three different surfaces in a row, including a wall or roof. Walk between throws, then press **X**. Check that both completed spans stay up, the loose end disappears and the bulb stays in the right hand. Swap roles and repeat with lanterns and neon.
+
+### Held strings in 1.4.7
 
 When you string lights between two lamps, the loose end stays connected to the last lamp as you walk away. Press **X** to snip it. The other player should see the loose end disappear while the lights between the lamps stay up.
 

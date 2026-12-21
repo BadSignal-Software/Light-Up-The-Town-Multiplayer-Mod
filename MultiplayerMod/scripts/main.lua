@@ -1,4 +1,4 @@
--- LUTTNet v1.4.7 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.8 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -1877,12 +1877,20 @@ local heldRetryAt  = 0
 local heldBadMesh  = {}     -- mesh paths that could not be shown; never retried this session
 local puppetBornAt = 0      -- when the current puppet was spawned (the item is attached a moment later)
 
-local function destroy_held_visual()
+local function destroy_held_visual(keepSpool)
     throws.strand.dispose(throws.wire)
+    throws.strand.dispose(throws.bridge)
+    throws.strand.dispose(throws.span)
+    throws.bridge,throws.span=nil,nil
+    if isvalid(throws.handBulb) then pcall(function() throws.handBulb:K2_DestroyActor() end) end
+    if isvalid(throws.anchor) then pcall(function() throws.anchor:K2_DestroyActor() end) end
+    throws.handBulb,throws.anchor=nil,nil
     throws.wire,throws.aim,throws.lastAim=nil,nil,nil
     throws.flight,throws.grip,throws.pinned=nil,nil,nil
+    throws.lastLink=nil
     if isvalid(gripBulb) then pcall(function() gripBulb:K2_DestroyActor() end) end
     gripBulb=nil
+    if keepSpool then return end
     if heldVisual ~= nil then
         pcall(function() if heldVisual:IsValid() then heldVisual:K2_DestroyActor() end end)
     end
@@ -1929,7 +1937,7 @@ local function set_held_wanted(f)
             if f[16]=="cut" then
                 throws.aim,throws.lastAim=nil,nil
                 for _,event in ipairs(throws.queue or {}) do event.aim=nil end
-                if throws.pinned or (throws.flight and not throws.flight.id) then throws.land() end
+                if throws.pinned or throws.flight then throws.land() end
             elseif f[16] and #f[16]<=48 and f[16]~=ZERO_GUID and
                 (f[16]=="lead" or f[16]:match("^%-?%d+:%-?%d+:%-?%d+:%-?%d+$")) then
                 local pin=throws.strand.point({X=tonumber(f[17]),Y=tonumber(f[18]),Z=tonumber(f[19])})
@@ -1955,7 +1963,7 @@ local function set_held_wanted(f)
         vlog("<- H %s", key)
     elseif heldWanted and not heldDirty and not heldBadMesh[heldWanted.mesh] then
         if not isvalid(heldVisual) or (throws.tool(heldWanted) and
-            (not isvalid(gripBulb) or not throws.wire)) then
+            (not isvalid(gripBulb) or not isvalid(throws.handBulb) or not throws.wire or not throws.bridge)) then
             heldDirty = true
         else
             if isvalid(puppet) and puppet.bHidden then return end
@@ -1965,7 +1973,8 @@ local function set_held_wanted(f)
     end
 end
 
-function throws.hold()
+function throws.hold(actor)
+    actor=actor or gripBulb
     local right,sock
     if CFG.held_use_hand_bone and isvalid(puppet.Mesh) and puppet.Mesh:DoesSocketExist(FName("RightHand")) then
         right,sock=puppet.Mesh,FName("RightHand")
@@ -1973,8 +1982,8 @@ function throws.hold()
         right,sock=puppet.ObjectRight,FName("None")
     end
     assert(isvalid(right) and class_name(right):find("Component",1,true))
-    assert(gripBulb:K2_AttachToComponent(right,sock,2,2,1,false)~=false)
-    gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true)
+    assert(actor:K2_AttachToComponent(right,sock,2,2,1,false)~=false)
+    actor:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true)
 end
 
 local function build_held_visual()
@@ -2133,15 +2142,45 @@ local function build_held_visual()
                 local tube=neon_material()
                 if isvalid(tube) then c:SetMaterial(0,tube) end
             elseif w.palette then pcall(show_palette,c,w.palette) end
-            revealHeld(gripBulb,"S")
+            -- The projectile can leave the wrist. The feed bulb never does.
+            gripBulb:SetActorHiddenInGame(true)
             local from=throws.strand.point(gripBulb:K2_GetActorLocation())
+            local function marker(key)
+                local a=world:SpawnActor(carrier,from,{Pitch=0,Yaw=0,Roll=0})
+                assert(isvalid(a))
+                throws[key]=a
+                a:SetActorEnableCollision(false)
+                local mesh=a.StaticMeshComponent
+                mesh:SetMobility(2)
+                mesh:SetCollisionEnabled(0)
+                return mesh
+            end
+            local hand=marker("handBulb")
+            hand:SetStaticMesh(bulb)
+            throws.hold(throws.handBulb)
+            if scale then throws.handBulb:SetActorScale3D({X=scale,Y=scale,Z=scale}) end
+            if neon then
+                local tube=neon_material()
+                if isvalid(tube) then hand:SetMaterial(0,tube) end
+            elseif w.palette then pcall(show_palette,hand,w.palette) end
+            revealHeld(throws.handBulb,"S")
             local checked,supported=pcall(cable_setter_supported)
-            local wire,why=throws.strand.make(world,from,neon,
-                {asset=findObj,carrier=carrier,valid=isvalid,class=class_name,
-                 drive=checked and supported,
-                 cable=StaticFindObject("/Script/CableComponent.CableActor"),
-                 start=parent,socket=FName(socketName),tip=c,none=FName("None")})
+            local api={asset=findObj,carrier=carrier,valid=isvalid,class=class_name,
+                drive=checked and supported,cable=StaticFindObject("/Script/CableComponent.CableActor"),
+                start=parent,socket=FName(socketName),tip=hand,none=FName("None")}
+            throws.bridge=throws.strand.make(world,from,neon,api)
+            api.start,api.socket,api.tip=hand,api.none,c
+            local wire,why=throws.strand.make(world,from,neon,api)
             throws.wire=wire
+            throws.strand.hide(wire,true)
+            -- The far leg needs a fixed component only on native cables.
+            -- The segmented renderer takes its start directly from the hit.
+            if wire then
+                if wire.native then api.start=marker("anchor") else api.cable=nil end
+                throws.span=throws.strand.make(world,from,neon,api)
+                if throws.span then throws.span.worldSpan=true end
+                throws.strand.hide(throws.span,true)
+            end
             if wire and not neon then
                 local colors={}
                 for color in (w.palette or ""):gmatch("[^|]+") do colors[#colors+1]=color end
@@ -2151,12 +2190,12 @@ local function build_held_visual()
                     pcall(show_palette,comp,string.rep(color,6,"|"))
                 end
                 throws.strand.dress(wire,world,from,carrier,bulb,scale,tint,w.mesh==throws.strand.lantern)
+                throws.strand.dress(throws.span,world,from,carrier,bulb,scale,tint,w.mesh==throws.strand.lantern)
             end
             if not wire and not throws.wireWarning then throws.wireWarning=true;log("lead wire: %s",tostring(why)) end
         end)
         if not ok then
-            if isvalid(gripBulb) then pcall(function() gripBulb:K2_DestroyActor() end) end
-            gripBulb=nil
+            destroy_held_visual(true)
             if not throws.bulbWarning then throws.bulbWarning=true;log("grip bulb: %s",tostring(err)) end
         end
     end
@@ -2167,8 +2206,9 @@ end
 -- The leading bulb is a collision-free visual. Only the normal placement
 -- queue creates a decoration, with the sender's final anchors and curve.
 function throws.land()
-    throws.flight,throws.pinned=nil,nil
+    throws.flight,throws.pinned,throws.lastLink=nil,nil,nil
     if isvalid(gripBulb) and isvalid(puppet) then
+        gripBulb:SetActorHiddenInGame(true)
         if not pcall(throws.hold) then
             destroy_held_visual()
             heldDirty=true
@@ -2177,26 +2217,37 @@ function throws.land()
 end
 
 function throws.launch(f,now)
-    if not CFG.sync_animation or not isvalid(gripBulb) or gripBulb.bHidden
+    if not CFG.sync_animation or not isvalid(gripBulb) or not isvalid(throws.handBulb)
         or not isvalid(puppet) or puppet.bHidden then return end
     local x,y,z=tonumber(f[13]),tonumber(f[14]),tonumber(f[15])
     if not (x and y and z) then return end
-    local pin=throws.pinned
+    local pin,b=throws.pinned,throws.flight
+    local previous=pin or (b and b.previous)
+    local ax,ay,az=tonumber(f[7]),tonumber(f[8]),tonumber(f[9])
+    -- Placement rows can run in either direction. Use the opposite
+    -- endpoint when the last hit is stored at the end of the row.
+    if previous and f[1] and ax and ay and az and
+        (x-previous.X)^2+(y-previous.Y)^2+(z-previous.Z)^2<30^2 and
+        (ax-previous.X)^2+(ay-previous.Y)^2+(az-previous.Z)^2>=30^2 then
+        x,y,z=ax,ay,az
+    end
     if pin then
         -- An out-of-order animation or placement for the current socket
         -- must not launch the already attached bulb a second time.
         if (x-pin.X)^2+(y-pin.Y)^2+(z-pin.Z)^2<15^2 then return end
-        throws.land()
-        if not isvalid(gripBulb) then return end
+        local link=throws.lastLink
+        if f[1] and link and (link.id==f[1] or (not link.id and
+            (x-link.X)^2+(y-link.Y)^2+(z-link.Z)^2<30^2)) then
+            link.id=f[1]
+            return
+        end
     end
-    local b=throws.flight
-    local p=b and {X=b.x,Y=b.y,Z=b.z} or throws.strand.point(gripBulb:K2_GetActorLocation())
+    local p=b and {X=b.x,Y=b.y,Z=b.z} or throws.strand.point(throws.handBulb:K2_GetActorLocation())
     if not p then return end
     local predicted=f[1]==false
-    if b and not predicted and (not b.id or b.id==f[1]) then
+    if b and not previous and not predicted and (not b.id or b.id==f[1]) then
         -- A reversed chain can list the previous socket last. Only switch
         -- ends if the cursor actually hit the other socket.
-        local ax,ay,az=tonumber(f[7]),tonumber(f[8]),tonumber(f[9])
         local tx,ty,tz=b.x+b.dx,b.y+b.dy,b.z+b.dz
         if ax and ay and az and (ax-tx)^2+(ay-ty)^2+(az-tz)^2<55^2
             and (x-tx)^2+(y-ty)^2+(z-tz)^2>100^2 then x,y,z=ax,ay,az end
@@ -2243,7 +2294,15 @@ function throws.launch(f,now)
     -- arrive before it, so never enqueue another arm animation here.
     -- KeepWorld on all three channels. While attached, the animated hand
     -- can overwrite world movement after the network tick.
-    gripBulb:K2_DetachFromActor(1,1,1)
+    if pin then
+        if isvalid(throws.anchor) then
+            throws.anchor:K2_SetActorLocation({X=pin.X,Y=pin.Y,Z=pin.Z},false,{},true)
+        end
+        gripBulb:K2_SetActorLocation(p,false,{},true)
+        throws.pinned=nil
+    else
+        gripBulb:K2_DetachFromActor(1,1,1)
+    end
     throws.flight={id=f[1],start=now,duration=duration,x=p.X,y=p.Y,z=p.Z,previous=pin,
         dx=dx,dy=dy,dz=dz,height=math.min(75,d*0.11),toX=x,toY=y,toZ=z}
     return duration
@@ -2254,7 +2313,14 @@ function throws.advance(now,hidden)
     if hidden then throws.aim=nil
     elseif aim and now>=aim.at then
         throws.aim=nil
-        if throws.flight and throws.flight.landed and not throws.flight.id then throws.land() end
+        local done=throws.flight
+        if done and done.landed and not done.id and now-aim.at<.3 then
+            local pin=heldWanted and heldWanted.pin
+            if pin and (pin.X-done.toX)^2+(pin.Y-done.toY)^2+(pin.Z-done.toZ)^2<100^2 then
+                gripBulb:K2_SetActorLocation({X=pin.X,Y=pin.Y,Z=pin.Z},false,{},true)
+                throws.pinned,throws.flight=pin,nil
+            elseif not pin then throws.land() end
+        end
         if now-aim.at<.3 and not throws.flight then
             throws.launch({false,[13]=aim.p.X,[14]=aim.p.Y,[15]=aim.p.Z},now)
         end
@@ -2271,10 +2337,13 @@ function throws.advance(now,hidden)
     -- settles. Transfer directly to the new socket without flashing an
     -- empty lead for a frame between the two.
     local oldPin=b and b.previous
-    local changed=pin and (not oldPin or pin.id~=oldPin.id or
+    local changed=pin and (not oldPin or
         (pin.X-oldPin.X)^2+(pin.Y-oldPin.Y)^2+(pin.Z-oldPin.Z)^2>1)
+    -- A new held packet can beat the placement row. Keep both legs
+    -- visible until that row arrives, with the usual lost-packet limit.
+    local waiting=b and b.landed and oldPin and not b.id and now-b.start-b.duration<1.25
     if not b or (b.landed and changed and
-        (not b.id or (placed and placed.confirmed))) then
+        ((not b.id and not waiting) or (placed and placed.confirmed))) then
         if pin and not throws.aim then
             local old=throws.pinned
             if old and old.id==pin.id and old.X==pin.X and old.Y==pin.Y and old.Z==pin.Z then return end
@@ -2285,6 +2354,10 @@ function throws.advance(now,hidden)
             end
             if not old and not b then gripBulb:K2_DetachFromActor(1,1,1) end
             gripBulb:K2_SetActorLocation({X=pin.X,Y=pin.Y,Z=pin.Z},false,{},true)
+            local from=oldPin or old
+            if from and (pin.X-from.X)^2+(pin.Y-from.Y)^2+(pin.Z-from.Z)^2>=30^2 then
+                throws.lastLink={X=from.X,Y=from.Y,Z=from.Z,id=b and b.id}
+            end
             throws.flight,throws.pinned=nil,pin
         elseif throws.pinned and not pin then throws.land() end
         return
@@ -2294,6 +2367,7 @@ function throws.advance(now,hidden)
         -- Keep the lead paid out until the placement checker sees a live
         -- actor. The first anchor may have no placement until another cast.
         local age=now-b.start-b.duration
+        if oldPin and not changed and placed and placed.confirmed and age<1.25 then return end
         if b.id and not (placed and placed.confirmed) and age<3.1 then return end
         if not b.id and age<1.25 then return end
         if not b.id then throws.lastAim={at=now,x=b.x+b.dx,y=b.y+b.dy,z=b.z+b.dz} end
@@ -2522,6 +2596,36 @@ local function set_puppet_velocity(oldX, oldY, newX, newY, teleported)
     end
 end
 
+function throws.render(now,hidden)
+    local L,feed=throws.strand,throws.handBulb
+    local b=throws.flight
+    local idle=hidden or not (b or throws.pinned)
+    if feed.bHidden~=hidden then feed:SetActorHiddenInGame(hidden) end
+    if gripBulb.bHidden~=idle then gripBulb:SetActorHiddenInGame(idle) end
+    if idle then
+        L.hide(throws.wire,true)
+        L.hide(throws.span,true)
+        if hidden then return L.hide(throws.bridge,true) end
+    end
+    local right=L.point(feed:K2_GetActorLocation())
+    if not right then return end
+    local yaw=anim.yaw or target.yaw
+    if throws.bridge then
+        local left=L.point(puppet.Mesh:GetSocketLocation(FName("LeftHand")))
+        if left then L.update(throws.bridge,now,left,right,CFG.jiggle_lights,yaw,false,false) end
+    end
+    if idle or not throws.wire then return end
+    local tip=L.point(gripBulb:K2_GetActorLocation())
+    if not tip then return end
+    L.update(throws.wire,now,right,tip,CFG.jiggle_lights,yaw,true,throws.pinned~=nil or b.landed)
+    -- While the next attachment travels, the old end stays put. The
+    -- permanent decoration takes over this leg when placement succeeds.
+    local placed=b and b.id and cache and cache[b.id]
+    if throws.span and b and b.previous and not (placed and placed.confirmed) then
+        L.update(throws.span,now,b.previous,tip,false,0,true,true)
+    else L.hide(throws.span,true) end
+end
+
 local function update_puppet(companion)
     if not CFG.enable_puppet then return end
     if not connected or not target then return end
@@ -2558,17 +2662,9 @@ local function update_puppet(companion)
     pcall(swing_held,os.clock())
     local now=os.clock()
     pcall(throws.advance,now,puppet.bHidden)
-    if throws.wire and isvalid(gripBulb) then
-        local ok=pcall(function()
-            if puppet.bHidden then return throws.strand.hide(throws.wire,true) end
-            local hand=throws.strand.point(puppet.Mesh:GetSocketLocation(FName("LeftHand")))
-            local bulb=throws.strand.point(gripBulb:K2_GetActorLocation())
-            if hand and bulb then
-                throws.strand.update(throws.wire,now,hand,bulb,CFG.jiggle_lights,
-                    anim.yaw or target.yaw,throws.flight~=nil or throws.pinned~=nil,throws.pinned~=nil)
-            end
-        end)
-        if not ok then throws.strand.dispose(throws.wire);throws.wire=nil end
+    if isvalid(gripBulb) and isvalid(throws.handBulb) then
+        local ok=pcall(throws.render,now,puppet.bHidden)
+        if not ok then destroy_held_visual();heldDirty=true end
     end
 end
 
@@ -3069,6 +3165,7 @@ function travel.tick()
         -- Old world objects can already be tearing down.
         if travel.map ~= "-" and key ~= "-" then
             puppet, heldVisual, gripBulb, throws.wire = nil, nil, nil, nil
+            throws.bridge,throws.span,throws.handBulb,throws.anchor=nil,nil,nil,nil
         end
         travel.reset()
         travel.map = key
@@ -3489,9 +3586,6 @@ on_tick = function()
         if hideProxy or not together then return end
         update_puppet(companion)
         if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet,heldVisual) end
-        if isvalid(gripBulb) and isvalid(puppet) and gripBulb.bHidden~=puppet.bHidden then
-            gripBulb:SetActorHiddenInGame(puppet.bHidden)
-        end
     end)
     if not ok and tostring(err) ~= lastErr then lastErr = tostring(err); log("tick error: %s", lastErr) end
 end
@@ -3531,4 +3625,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.7")
+log("loaded v1.4.8")
