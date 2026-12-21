@@ -1,5 +1,8 @@
 """Windows integration check. Two isolated helpers, real loopback relay, fake Steam and game files."""
 import asyncio
+import ctypes
+from contextlib import contextmanager
+from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +14,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "RelayServer"))
 from server import Relay
 from websockets.asyncio.server import serve
+
+
+@contextmanager
+def exclusive(path):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.restype = wintypes.HANDLE
+    open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    handle = open_file(str(path), 0x80000000, 0, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
 def read(path):
@@ -34,6 +53,15 @@ class Helper:
         assert source.count(home) == 2
         source = source.replace(home, "Directory.GetCurrentDirectory()")
         source = source.replace("name=Persona();", 'name="' + name + '";')
+        # Age the clock while a real PONG is queued, without a 16-second sleep.
+        source = source.replace("try {HandleCommand();Pump();}", r'''
+            if (File.Exists("stall")) {
+                File.Delete("stall");
+                Send("PING\t"+Now+"\t0");
+                Thread.Sleep(400);
+                lastReply=Now-16001;
+            }
+            try {HandleCommand();Pump();}''')
         assert "name=Persona();" not in source
         self.write("RoomClient.cs", source)
         cmd = ("$ErrorActionPreference='Stop';"
@@ -91,8 +119,16 @@ async def exercise(root, relay, url):
         g.live("play\t" + world)
         await asyncio.sleep(.7)
         assert not (g.dir / "luttnet_in.txt").exists()
-        h.live("play\t" + world)
+        h.write("luttnet_in.txt", "BYE\n")
+        with exclusive(h.dir / "luttnet_in.txt"):
+            h.live("play\t" + world)
+            await g.wait("playing")
+            g.write("luttnet_out.txt", "WORLD\tMidtown\nP\t5\t4\t3\t2\n")
+            await asyncio.sleep(.4)
         await asyncio.gather(h.wait("playing"), g.wait("playing"))
+        await asyncio.sleep(.25)
+        assert read(h.dir / "luttnet_in.txt").splitlines()[1:] == ["WORLD\tMidtown", "P\t5\t4\t3\t2"]
+        print("PASS locked host inbox at startup retains guest map and first position")
         for src, dst in ((h, g), (g, h)):
             packets = ["WORLD\tTutHome", "P\t1\t2\t3\t4", "WORLD\tMidtown",
                        "CAMP2\tpresence\tMidtown\taway", "CAMP2\tpresence\tMidtown\tback",
@@ -104,16 +140,57 @@ async def exercise(root, relay, url):
                        "P\t20\t40\t50\t90", "H\t-"]
             if src is h:
                 packets.append("CAMP2\tburst\tMidtown\t1:2:3:4,10,20,30,0,0,0,1")
-            src.write("luttnet_out.txt", "\n".join(packets) + "\n")
+            before = read(dst.dir / "luttnet_in.txt").splitlines()
+            with (src.dir / "luttnet_out.txt").open("a") as stream:
+                stream.write("\n".join(packets) + "\n")
             for _ in range(80):
                 rows = read(dst.dir / "luttnet_in.txt").splitlines()
-                if len(rows) == len(packets) + 1:
+                if len(rows) == len(packets) + len(before):
                     break
                 await asyncio.sleep(.05)
-            assert rows[0].startswith("HELLO\t") and rows[1:] == packets, rows
+            assert rows[0].startswith("HELLO\t") and rows == before + packets, rows
         print("PASS fresh world, empty save folder, guest first and two-way transport")
-        g.stop()
-        await h.wait("solo")
+        h.write("stall", "1")
+        await asyncio.sleep(.9)
+        assert not (h.dir / "stall").exists()
+        assert read(h.dir / "room.status").split("\t")[1] == "playing", read(h.dir / "room_error.txt")
+        print("PASS host keeps room with PONG already waiting at timeout")
+        for file in ("luttnet_out.txt", "luttnet_in.txt"):
+            with exclusive(h.dir / file):
+                with (g.dir / "luttnet_out.txt").open("a") as stream:
+                    stream.write("P\t55\t60\t70\t80\n")
+                await asyncio.sleep(.45)
+                assert read(h.dir / "room.status").split("\t")[1] == "playing", read(h.dir / "room_error.txt")
+        await asyncio.sleep(.4)
+        assert read(h.dir / "luttnet_in.txt").splitlines().count("P\t55\t60\t70\t80") == 2
+        assert (await g.wait("playing"))[2] == "join"
+        print("PASS transient file locks retain host and both peer positions exactly once")
+        # Exercise a full watchdog interval with no PONG or PEERPING for the
+        # host. Only real gameplay frames can keep its receive timer alive.
+        host = relay.rooms[code].host
+        send = host.send
+        host.send = lambda *parts: send(*parts) if parts[0] == "DATA" else None
+        try:
+            start = time.monotonic()
+            seq = 0
+            while time.monotonic() - start < 17:
+                for client in (h, g):
+                    with (client.dir / "luttnet_out.txt").open("a") as stream:
+                        stream.write(f"P\t{seq}\t600\t50\t90\t10\t0\t0\t0\n")
+                await asyncio.sleep(.09)
+                seq += 1
+            await asyncio.sleep(.4)
+            for client, role in ((h, "host"), (g, "join")):
+                assert read(client.dir / "room.status").split("\t")[1:3] == ["playing", role]
+                rows = read(client.dir / "luttnet_in.txt").splitlines()
+                assert rows[-seq:] == [f"P\t{i}\t600\t50\t90\t10\t0\t0\t0" for i in range(seq)]
+        finally:
+            host.send = send
+        print(f"PASS 17 seconds without host ping replies, {seq} movement frames each way")
+        with exclusive(h.dir / "luttnet_in.txt"):
+            g.stop()
+            await h.wait("solo")
+        await asyncio.sleep(.6)
         assert read(h.dir / "luttnet_in.txt") == "BYE"
         assert read(h.dir / "luttnet_out.txt") == ""
         g = Helper(root, "Guest", url)
@@ -175,8 +252,13 @@ async def main():
         raise SystemExit("Windows PowerShell is required")
     relay = Relay()
     async with serve(relay.handle, "127.0.0.1", 0, compression=None) as sock:
-        with tempfile.TemporaryDirectory() as tmp:
-            await exercise(Path(tmp), relay, f"ws://127.0.0.1:{sock.sockets[0].getsockname()[1]}/rooms")
+        maintenance = asyncio.create_task(relay.maintain())
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                await exercise(Path(tmp), relay, f"ws://127.0.0.1:{sock.sockets[0].getsockname()[1]}/rooms")
+        finally:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
 
 
 if __name__ == "__main__":

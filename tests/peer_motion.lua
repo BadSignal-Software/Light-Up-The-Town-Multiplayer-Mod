@@ -32,10 +32,24 @@ local function motion()
     assert(#queue==2 and not target)
     queue={}
     connected=true
-    travel.map,travel.peer="TutHome","TutHome"
+    travel.map,travel.peer,travel.role="TutHome","-","join"
+    queue={"WORLD\tTutHome"}
     input=input.."\t2\t355\t0\t0\t-800\t1\n"
     read_inbox()
+    assert(#queue==2 and not target)
+    while #queue>0 do handle(table.remove(queue,1)) end
     assert(target.air and target.vz==-800)
+    input=input.."WORLD\tMidtown\nP\t33\t44\t55\t0\n"
+    read_inbox()
+    while #queue>0 do handle(table.remove(queue,1)) end
+    assert(not target)
+    travel.map="Midtown"
+    input=input.."P\t33\t44\t55\t0\nP\t34\t44\t55\t0\t0\t0\t-800\t1\n"
+    read_inbox()
+    assert(#queue==1)
+    handle(table.remove(queue,1))
+    assert(target.x==34 and target.air and target.vz==-800)
+    travel.role=nil
     local controller,mode,calls=false,nil,0
     local move={MovementMode=0}
     function move:IsValid() return true end
