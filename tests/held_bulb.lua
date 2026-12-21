@@ -8,11 +8,11 @@ local mesh={class="SkeletalMeshComponent",DoesSocketExist=function() return true
 local env=setmetatable({
     puppet={Mesh=mesh,K2_GetActorLocation=function() return {X=10,Y=10,Z=10} end},
     throws={strand=dofile("MultiplayerMod/scripts/strand.lua")},anim={vx=0,vy=0},target={yaw=0},
-    heldBadMesh={},heldLights="bundle",CFG={held_use_hand_bone=true,jiggle_lights=true,sync_animation=true},
+    heldBadMesh={},heldLights="bundle",cache={},CFG={held_use_hand_bone=true,jiggle_lights=true,sync_animation=true},
     UEHelpers={GetWorld=function() return world end},log=error,vlog=noop,
     short=identity,FName=identity,StaticFindObject=function(p)
         if not p:find("CableActor") then return p end
-    end,show_palette=noop,
+    end,show_palette=function(c,palette) c.palette=palette end,
     step=function(_,fn) return fn() end,isvalid=function(v) return v~=nil end,
     class_name=function(v) return v.class end,
     neon_material=function() return "neon" end,
@@ -61,11 +61,11 @@ for _,name in ipairs({"destroy_held_visual","revealHeld","build_held_visual","sw
     local func=assert(src:match("local function "..name.."%b().-\nend"))
     env[name]=assert(load(func.."\nreturn "..name,name,"t",env))()
 end
-env.heldWanted={kind="K",mesh="bundle",attach="ObjectRight",socket="None",sx=1,sy=1,sz=1}
+env.heldWanted={kind="K",mesh="bundle",attach="ObjectRight",socket="None",sx=1,sy=1,sz=1,palette="1,0,0|0,1,0"}
 env.build_held_visual()
 assert(actors[1].bone=="LeftHand")
-assert(#actors==7 and actors[2].parent==mesh and actors[2].bone=="RightHand")
-assert(actors[2].scale.X==9.5/25)
+assert(actors[2].parent==mesh and actors[2].bone=="RightHand")
+assert(actors[2].scale.X==10.6/25)
 assert(actors[2].StaticMeshComponent.mesh=="/Game/Meshes/Decorations/bigbulb.bigbulb")
 assert(actors[2].blocks==false and actors[2].StaticMeshComponent.collision==0)
 env.swing_held(0)
@@ -86,8 +86,14 @@ assert(dt>.24 and dt<.55 and not t.launch(f,0),"overlapping duplicate")
 t.advance(dt/2)
 local bulb=actors[2]
 assert(bulb.pos.X==160 and bulb.pos.Y==30 and bulb.pos.Z>50)
-t.strand.update(t.wire,dt/2,{X=0,Y=0,Z=50},bulb.pos,true)
+local pool=#actors
+local hand={X=0,Y=0,Z=50}
+t.strand.update(t.wire,dt/2,hand,bulb.pos,true,0,true)
+assert(t.wire.count>=2 and not t.wire.lamps[1].bHidden)
+assert(t.wire.lamps[1].StaticMeshComponent.palette==string.rep("0,1,0",6,"|"))
+assert(t.wire.lamps[2].StaticMeshComponent.palette==string.rep("1,0,0",6,"|"))
 local x,y,z=0,0,50
+local onWire={}
 for _,a in ipairs(t.wire.parts) do
     assert(not a.bHidden and not a.blocks and a.scale.Z>0)
     local p,r=a.pos,a.rot
@@ -95,13 +101,30 @@ for _,a in ipairs(t.wire.parts) do
     local h=-math.sin(math.rad(r.Pitch))*length
     local dx,dy,dz=h*math.cos(math.rad(r.Yaw)),h*math.sin(math.rad(r.Yaw)),length*math.cos(math.rad(r.Pitch))
     assert(math.abs(p.X-dx-x)+math.abs(p.Y-dy-y)+math.abs(p.Z-dz-z)<.001,"gap in wire")
+    for i=1,t.wire.count do
+        local lamp=t.wire.lamps[i].pos
+        local function dist(x,y,z) return math.sqrt((lamp.X-x)^2+(lamp.Y-y)^2+(lamp.Z-z)^2) end
+        if math.abs(dist(x,y,z)+dist(p.X+dx,p.Y+dy,p.Z+dz)-2*length)<.001 then onWire[i]=true end
+    end
     x,y,z=p.X+dx,p.Y+dy,p.Z+dz
 end
+for i=1,t.wire.count do assert(onWire[i],"bulb floated off the line") end
 assert(math.abs(x-160)+math.abs(y-30)+math.abs(z-bulb.pos.Z)<.001)
 t.advance(dt)
 assert(bulb.pos.X==310 and bulb.pos.Y==50 and bulb.pos.Z==90)
 t.advance(dt+.04)
+assert(t.flight and bulb.parent==nil and bulb.pos.X==310,"returned before placement")
+env.cache.new={confirmed=true}
+t.advance(dt+.11)
 assert(not t.flight and bulb.offset.X==4 and bulb.offset.Z==3 and bulb.bone=="RightHand")
+t.strand.update(t.wire,dt+.11,hand,{X=0,Y=50,Z=50},true,0,false)
+assert(#actors==pool and t.wire.count==0 and t.wire.lamps[1].bHidden)
+for i=1,120 do
+    t.strand.update(t.wire,.6+i/400,hand,{X=i*30,Y=80,Z=250},true,0,true)
+end
+assert(#actors==pool and t.wire.count==9)
+t.strand.hide(t.wire,true)
+for _,lamp in ipairs(t.wire.lamps) do assert(lamp.bHidden and not lamp.blocks) end
 assert(t.launch(f,1))
 t.advance(1.05,true)
 assert(not t.flight)
@@ -122,16 +145,49 @@ t.advance(2.6)
 assert(bulb.pos.X==310,"landing must use confirmed target")
 t.advance(2.65)
 assert(not t.flight and bulb.bone=="RightHand")
+t.aim={at=3,p={X=390,Y=40,Z=150}}
+t.advance(3)
+t.advance(3.6)
+t.advance(3.9)
+assert(t.flight and not t.flight.id and bulb.pos.X==390 and not bulb.parent)
+local late={"late",[13]=410,[14]=45,[15]=155}
+assert(t.launch(late,3.9)<.1)
+t.advance(3.94)
+assert(bulb.pos.X>390 and bulb.pos.X<410)
+t.advance(4.02)
+assert(bulb.pos.X==410)
+t.advance(7.2)
+assert(not t.flight,"dropped placement locked the hand")
+-- A second refinement reaches a cast already being corrected.
+t.aim={at=7.3,p={X=230,Y=30,Z=60}}
+t.advance(7.3)
+t.launch({"edit",[13]=300,[14]=20,[15]=50},7.4)
+t.advance(7.5)
+local before=bulb.pos
+t.launch({"edit",[13]=360,[14]=10,[15]=40},7.5)
+t.advance(7.5)
+assert(math.abs(bulb.pos.X-before.X)+math.abs(bulb.pos.Z-before.Z)<.001)
+t.advance(7.85)
+assert(bulb.pos.X==360 and bulb.pos.Z==40)
+t.advance(7.9,true)
+t.aim={at=8,p={X=420,Y=40,Z=100}}
+t.advance(8)
+local remaining=t.launch({"reverse",[7]=420,[8]=40,[9]=100,[13]=-500,[14]=10,[15]=100},8.12)
+assert(remaining>0 and t.flight.id=="reverse")
+t.advance(8.6)
+assert(bulb.pos.X==420)
+t.advance(8.7,true)
 env.heldWanted.palette="neon:ht"
 env.build_held_visual()
-assert(t.grip and actors[9].StaticMeshComponent.mat=="neon")
-assert(#actors==14 and actors[1].dead and actors[2].dead and actors[7].dead)
+assert(t.grip and env.gripBulb.StaticMeshComponent.mat=="neon" and not t.wire.lamps)
+for i=1,pool do assert(actors[i].dead,"style switch leaked the old light") end
 env.heldWanted.mesh,env.heldWanted.palette=t.strand.lantern,nil
 env.build_held_visual()
-assert(actors[16].StaticMeshComponent.mesh:find("LanternLarge"))
+assert(env.gripBulb.StaticMeshComponent.mesh:find("LanternLarge"))
+assert(#t.wire.lamps==5 and t.wire.lamps[1].StaticMeshComponent.mesh:find("LanternLarge"))
 env.heldWanted.style="LanternSmall"
 env.build_held_visual()
-assert(actors[23].StaticMeshComponent.mesh:find("LanternSmall"))
+assert(env.gripBulb.StaticMeshComponent.mesh:find("LanternSmall"))
 env.destroy_held_visual()
 for _,a in ipairs(actors) do assert(a.dead,"orphaned visual") end
 local colors=t.strand.colors({Colors={ForEach=function(_,visit)

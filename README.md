@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.3-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.4-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,14 +9,18 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.3
+## What's in LUTTNet 1.4.4
 
-For this test, use **LUTTNet 1.4.3**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. The relay stays the same.
+For this test, use **LUTTNet 1.4.4**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. The relay stays the same.
 
-- **Lobby stability** is the focus of this patch. All three mods use a repeating game-thread timer where UE4SS supports it. Older builds keep the existing queue limit. The room panel checks for guest changes before acting on a click.
-- **Testing needed** on two PCs. Leave a public lobby open with both players connected for several minutes. Have the guest leave and rejoin while the host closes and reopens the panel. Start a game and check that both players load. The original crash hasn't been reproduced in a live session.
+- **Neon** runs straight between each pair of synced anchors. Ordinary strings keep their hanging curves.
+- **Held lights** have a thicker lead that bows forward around the coat. The bundle reacts to hand movement and the regular tip bulb is about 12% larger.
+- **Throws** feed bulbs or lanterns out along the wire. Late placement updates adjust the tip in flight. The preview waits for the placed decoration, with a timeout for a missing update. The temporary bulbs never enter a save.
 
 ### Earlier changes
+
+- **Lobby stability** was the focus of 1.4.3. All three mods use a repeating game-thread timer where UE4SS supports it. Older builds keep the existing queue limit. The room panel checks for guest changes before acting on a click.
+- **Testing needed** on two PCs. Leave a public lobby open with both players connected for several minutes. Have the guest leave and rejoin while the host closes and reopens the panel. Start a game and check that both players load. The original crash hasn't been reproduced in a live session.
 
 - **Bellflower Hardware** in Midtown opens separately for each player. The other Bean disappears during the introduction. Your friend can keep playing and enter the shop later.
 - **Yellowwood Drive** puts the two Beans side by side on the slope, with a short stagger in their steps. This only changes how the walk looks during the scene.
@@ -100,7 +104,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-For **1.4.3**, join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
+For **1.4.4**, place neon between the Midtown lamps in both directions and check the tube from the side. Follow both short and long throws until the bulbs settle. Check that the wire clears the coat during turns and that no bulbs remain after switching styles. Then join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
 
 The [earlier test report and two-PC checklist](docs/release-testing.md) covers the tutorial and save recovery.
 

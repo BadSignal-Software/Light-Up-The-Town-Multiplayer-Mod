@@ -1,4 +1,4 @@
--- LUTTNet v1.4.3 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.4 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -223,6 +223,12 @@ local function build_info(f)
     if f[2] == PROP and not style then return nil, "prop style not found: " .. tostring(f[18]) end
     if f[18] and f[18]:find("/Cables/",1,true) and not style then return nil, "cable style unavailable" end
     if style then info[F.style] = style end
+    -- Match the tube's rest length to its anchors so the solver cannot
+    -- fold the excess length back on itself after placement.
+    if is_neon(f) then
+        local span=math.sqrt((n(13)-n(7))^2+(n(14)-n(8))^2+(n(15)-n(9))^2)
+        if span>0.1 and span<1e7 then info[F.len]=span end
+    end
     if CFG.send_particles and f[20] and f[20] ~= "-" then
         info[F.part] = decode_curve(f[20])
     end
@@ -388,32 +394,20 @@ local function match_prop(actor, f)
     return string.format("%s-scale-%s %.3f/%.3f%s",visible and "mesh" or "actor",result,v.X,target.X,variant)
 end
 
--- A saved neon chain can be ordered from the far anchor, or stop just
--- short of the sockets. Preserve its bends instead of substituting an arc.
-local function fit_neon_curve(raw,f)
-    if not raw or raw=="-" then return end
-    local pts=decode_curve(raw)
-    local n=#pts
-    if n<3 or n>512 then return end
-    local function offset(p,j)
-        local x,y,z=f[j]-p.X,f[j+1]-p.Y,f[j+2]-p.Z
-        return {x,y,z,d=x*x+y*y+z*z}
-    end
-    local a,b=offset(pts[1],7),offset(pts[n],13)
-    local c,d=offset(pts[n],7),offset(pts[1],13)
-    local reverse=c.d+d.d<a.d+b.d
-    if reverse then a,b=c,d end
-    local limit=math.min(25,(tonumber(f[16]) or 0)*0.1)
-    if math.max(a.d,b.d)>limit*limit then return end
+-- A neon span has two authoritative sockets. Transient hand particles
+-- can form a hook even when both endpoint checks pass.
+local function straight_neon(f)
+    local x,y,z=tonumber(f[7]),tonumber(f[8]),tonumber(f[9])
+    local dx,dy,dz=tonumber(f[13])-x,tonumber(f[14])-y,tonumber(f[15])-z
+    local span=math.sqrt(dx*dx+dy*dy+dz*dz)
+    if not (span>0.1 and span<1e7) then return "-" end
+    local n=math.max(5,math.min(256,math.floor(span/20)))
     local out={}
-    for i=1,n do
-        local p=pts[reverse and n+1-i or i]
-        local t=(i-1)/(n-1)
-        out[i]=string.format("%.2f,%.2f,%.2f",p.X+a[1]*(1-t)+b[1]*t,
-            p.Y+a[2]*(1-t)+b[2]*t,p.Z+a[3]*(1-t)+b[3]*t)
+    for i=0,n do
+        local t=i/n
+        out[i+1]=string.format("%.3f,%.3f,%.3f",x+dx*t,y+dy*t,z+dz*t)
     end
-    local curve=table.concat(out,"|")
-    if anchored(curve,f) then return curve end
+    return table.concat(out,"|")
 end
 
 local function capture(info, core, fresh)
@@ -423,12 +417,10 @@ local function capture(info, core, fresh)
         local ok, visual = pcall(prop_visual, info[F.actor], f[18])
         if ok then f[21] = visual end
     end
-    if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
+    if CFG.send_particles and is_neon(f) then
+        f[20]=straight_neon(f)
+    elseif CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         local ok, live, reason = pcall(live_curve, info)
-        if is_neon(f) and not (ok and anchored(live,f)) then
-            local fitted=(ok and fit_neon_curve(live,f)) or fit_neon_curve(f[20],f)
-            if fitted then ok,live=true,fitted end
-        end
         if ok and anchored(live, f) then
             f[20] = live
             if fresh then vlog("cable %s: using live particles", f[1]) end
@@ -781,10 +773,14 @@ local function check_cable_shape(actor, p, finish)
     local f = p.f
     local raw, reason, comp = live_curve({[F.actor]=actor})
     if not raw then return "curve-unreadable: " .. tostring(reason) end
-    local live, sent = decode_curve(raw), decode_curve(f[20])
+    local neon=is_neon(f)
+    local live, sent = decode_curve(raw), decode_curve(neon and straight_neon(f) or f[20])
     -- Neon uses the cable surface itself. Keep its native material when
     -- present and restore the tube on remotely created segments.
-    if is_neon(f) and not p.neonReady then
+    if neon then
+        p.thrown,p.swing,p.landingCurve=nil,nil,nil
+    end
+    if neon and not p.neonReady then
         local material=neon_material()
         if material then
             local current=objPath(comp:GetMaterial(0)) or ""
@@ -797,9 +793,9 @@ local function check_cable_shape(actor, p, finish)
     if #live < 3 or #sent < 3 then return "curve-too-short" end
     -- An approximate arc should only repair broken endpoints. Preserve the
     -- game's own bends around scenery when both anchors already match.
-    if f[21]=="approx" and anchored(raw,f) and not p.swing then
+    if not neon and f[21]=="approx" and anchored(raw,f) and not p.swing then
         if p.thrown then p.landingCurve=live
-        else return is_neon(f) and "neon-anchored" or "curve-matched" end
+        else return "curve-matched" end
     end
     local target = match_particle_count(p.landingCurve or sent, #live)
     if p.swing then return swing_step(actor, comp, p, target, finish) end
@@ -809,7 +805,7 @@ local function check_cable_shape(actor, p, finish)
         worst = math.max(worst, (v.X-w.X)^2 + (v.Y-w.Y)^2 + (v.Z-w.Z)^2)
     end
     local detail = string.format(" (max %.1f, points %d/%d)", math.sqrt(worst), #live, #sent)
-    local tolerance = p.refined and 1 or 9
+    local tolerance = (neon or p.refined) and 1 or 9
     if p.thrown and CFG.jiggle_lights and not p.writes and cable_setter_supported() then
         p.thrown = nil
         if worst > 9 then
@@ -934,7 +930,9 @@ local function apply_upsert(f, repair)
         return
     end
     -- Older peers may send stale hand particles or no shape at all.
-    if CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
+    if CFG.send_particles and is_neon(f) then
+        f[20]=straight_neon(f)
+    elseif CFG.send_particles and f[2]:find("Cable", 1, true) and not anchored(f[20], f) then
         f[20], f[21] = fallback_curve(f), "approx"
     end
     if not repair and similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then
@@ -1058,6 +1056,9 @@ local function queue_upsert(f, initial, live, parentOnMap)
     local delay = isCable and 0.7 or 0
     if old and old.thrown and isCable and anchored(f[20],f) then
         delay,thrown=math.max(0,old.due-now),true
+        if throws and throws.flight and throws.flight.id==g then
+            pcall(throws.launch,f,now)
+        end
     elseif thrown then
         delay=0
         if live and not initial and not (cache[g] and cache[g].received) then
@@ -1369,9 +1370,9 @@ local function flush_dirty()
                     local thrown = (not old or (not old.received and curve_upgrade(old, f)))
                         and f[18]:find("/Cables/StringLights/", 1, true)
                         and f[21] == nil and anchored(f[20], f)
-                    if not f[21] and f[2]:find("Cable",1,true) and anchored(f[20],f) then
+                    if not f[21] and not is_neon(f) and f[2]:find("Cable",1,true) and anchored(f[20],f) then
                         local initial=f[20]
-                        if thrown and not is_neon(f) then release_shape(f) end
+                        if thrown then release_shape(f) end
                         propWatch.cables[g]={f=f,pass=0,due=now+0.4,transient=initial~=f[20] and initial or nil}
                     end
                     lastLine[g] = "U\t" .. table.concat(f, "\t")
@@ -1638,7 +1639,7 @@ local function play_throw()
     while q[1] and now-q[1].at>0.85 do table.remove(q,1) end
     if not q[1] or (throws.kick and now-throws.kick<0.17) then return end
     local event=q[1]
-    if event.aim and not event.released then
+    if event.aim and not event.released and not (throws.flight and throws.flight.id) then
         event.released=true
         throws.aim={p=event.aim,at=now+.09/event.rate}
     end
@@ -1993,8 +1994,10 @@ local function build_held_visual()
             local extent={}
             pcall(function() gripBulb:GetActorBounds(false,{},extent,false) end)
             local radius=extent.X and extent.Y and extent.Z and math.max(extent.X,extent.Y,extent.Z)
+            local scale
             if radius and radius>0 then
                 local s=math.min(6,size/radius)
+                scale=s
                 gripBulb:SetActorScale3D({X=s,Y=s,Z=s})
             end
             local neon=(w.palette or ""):match("^neon")
@@ -2003,11 +2006,24 @@ local function build_held_visual()
                 if isvalid(tube) then c:SetMaterial(0,tube) end
             elseif w.palette then pcall(show_palette,c,w.palette) end
             revealHeld(gripBulb,"S")
-            local wire,why=throws.strand.make(world,throws.strand.point(gripBulb:K2_GetActorLocation()),neon,
+            local from=throws.strand.point(gripBulb:K2_GetActorLocation())
+            local checked,supported=pcall(cable_setter_supported)
+            local wire,why=throws.strand.make(world,from,neon,
                 {asset=findObj,carrier=carrier,valid=isvalid,class=class_name,
+                 drive=checked and supported,
                  cable=StaticFindObject("/Script/CableComponent.CableActor"),
                  start=parent,socket=FName(socketName),tip=c,none=FName("None")})
             throws.wire=wire
+            if wire and not neon then
+                local colors={}
+                for color in (w.palette or ""):gmatch("[^|]+") do colors[#colors+1]=color end
+                local function tint(comp,i)
+                    if #colors==0 then return end
+                    local color=colors[i%#colors+1]
+                    pcall(show_palette,comp,string.rep(color,6,"|"))
+                end
+                throws.strand.dress(wire,world,from,carrier,bulb,scale,tint,w.mesh==throws.strand.lantern)
+            end
             if not wire and not throws.wireWarning then throws.wireWarning=true;log("lead wire: %s",tostring(why)) end
         end)
         if not ok then
@@ -2040,17 +2056,42 @@ function throws.launch(f,now)
     if not p then return end
     local x,y,z=tonumber(f[13]),tonumber(f[14]),tonumber(f[15])
     if not (x and y and z) then return end
+    local predicted=f[1]==false
+    if b and not predicted and (not b.id or b.id==f[1]) then
+        -- A reversed chain can list the previous socket last. Only switch
+        -- ends if the cursor actually hit the other socket.
+        local ax,ay,az=tonumber(f[7]),tonumber(f[8]),tonumber(f[9])
+        local tx,ty,tz=b.x+b.dx,b.y+b.dy,b.z+b.dz
+        if ax and ay and az and (ax-tx)^2+(ay-ty)^2+(az-tz)^2<55^2
+            and (x-tx)^2+(y-ty)^2+(z-tz)^2>100^2 then x,y,z=ax,ay,az end
+    end
     local dx,dy,dz=x-p.X,y-p.Y,z-p.Z
     local d=math.sqrt(dx*dx+dy*dy+dz*dz)
     if not (d>15 and d<5000) then return end
-    local predicted=f[1]==false
     -- The cursor hit may still be on Bean's capsule when a montage
     -- starts. Only confirmed endpoints may produce near-vertical shots.
     if predicted and dx*dx+dy*dy<32^2 then return end
-    if not predicted and b and not b.id then
+    if not predicted and b and (not b.id or b.id==f[1]) then
+        local confirming=not b.id
         b.id=f[1]
+        if b.toX==x and b.toY==y and b.toZ==z then
+            if confirming then return math.max(0,b.start+b.duration-now) end
+            return
+        end
+        b.toX,b.toY,b.toZ=x,y,z
         local t=math.min(1,math.max(0,(now-b.start)/b.duration))
-        b.correction={t=t,x=dx-b.dx,y=dy-b.dy,z=dz-b.dz}
+        local c=b.correction
+        local k=c and (c.t>=1 and 1 or math.max(0,(t-c.t)/(1-c.t))) or 0
+        local ox,oy,oz=c and c.ox+k*c.x or 0,c and c.oy+k*c.y or 0,c and c.oz+k*c.z or 0
+        if t>=1 then
+            -- The predicted bulb is already at rest. Blend from there
+            -- instead of restarting the throw from the hand.
+            b.x,b.y,b.z=b.x+b.dx+ox,b.y+b.dy+oy,b.z+b.dz+oz
+            b.dx,b.dy,b.dz=x-b.x,y-b.y,z-b.z
+            b.start,b.duration,b.height,b.correction=now,.09,0,nil
+        else
+            b.correction={t=t,x=dx-b.dx-ox,y=dy-b.dy-oy,z=dz-b.dz-oz,ox=ox,oy=oy,oz=oz}
+        end
         b.landed=false
         return math.max(0,b.start+b.duration-now)
     end
@@ -2068,7 +2109,7 @@ function throws.launch(f,now)
     -- can overwrite world movement after the network tick.
     gripBulb:K2_DetachFromActor(1,1,1)
     throws.flight={id=f[1],start=now,duration=duration,x=p.X,y=p.Y,z=p.Z,
-        dx=dx,dy=dy,dz=dz,height=math.min(75,d*0.11)}
+        dx=dx,dy=dy,dz=dz,height=math.min(75,d*0.11),toX=x,toY=y,toZ=z}
     return duration
 end
 
@@ -2077,6 +2118,7 @@ function throws.advance(now,hidden)
     if hidden then throws.aim=nil
     elseif aim and now>=aim.at then
         throws.aim=nil
+        if throws.flight and throws.flight.landed and not throws.flight.id then throws.land() end
         if now-aim.at<.3 and not throws.flight then
             throws.launch({false,[13]=aim.p.X,[14]=aim.p.Y,[15]=aim.p.Z},now)
         end
@@ -2086,6 +2128,12 @@ function throws.advance(now,hidden)
     if hidden or not isvalid(gripBulb) then return throws.land() end
     local t=math.max(0,math.min(1,(now-b.start)/b.duration))
     if b.landed then
+        -- Keep the lead paid out until the placement checker sees a live
+        -- actor. The first anchor may have no placement until another cast.
+        local placed=b.id and cache and cache[b.id]
+        local age=now-b.start-b.duration
+        if b.id and not (placed and placed.confirmed) and age<3.1 then return end
+        if not b.id and age<1.25 then return end
         if not b.id then throws.lastAim={at=now,x=b.x+b.dx,y=b.y+b.dy,z=b.z+b.dz} end
         return throws.land()
     end
@@ -2094,7 +2142,7 @@ function throws.advance(now,hidden)
         local c=b.correction
         if c then
             local k=c.t>=1 and 1 or math.max(0,(t-c.t)/(1-c.t))
-            x,y,z=x+k*c.x,y+k*c.y,z+k*c.z
+            x,y,z=x+c.ox+k*c.x,y+c.oy+k*c.y,z+c.oz+k*c.z
         end
         gripBulb:K2_SetActorLocation({X=x,Y=y,Z=z},false,{},true)
     end)
@@ -2105,7 +2153,8 @@ end
 local function update_held_visual()
     if not (CFG.sync_held_item and CFG.held_show) then return end
     if not isvalid(puppet) then return end
-    if not heldDirty then return end
+    -- An empty-hand heartbeat during release must not destroy the line.
+    if not heldDirty or throws.flight then return end
     local now = os.clock()
     if now < heldRetryAt or now - puppetBornAt < 1.0 then return end   -- let the new puppet settle first
     heldDirty = false
@@ -2240,16 +2289,26 @@ local function swing_held(now)
     s.vz,s.speed,s.side,s.yaw=vz,speed,side,angle
     if throws.kick and s.kick~=throws.kick and now-throws.kick<0.15 then
         s.kick=throws.kick
-        s.v,s.u=s.v-180,s.u+100
+        s.v,s.u=s.v-230,s.u+135
     end
-    local stride=math.sin(now*11)*math.min(11,math.sqrt(speed^2+side^2)*0.035)
-    s.v=s.v+((stride-s.x)*129-5*s.v)*dt
-    s.u=s.u+((stride*.55-s.y)*142-6*s.u)*dt
-    s.x,s.y=clamp(s.x+s.v*dt,28),clamp(s.y+s.u*dt,26)
-    if not CFG.jiggle_lights then s.x,s.y,s.u,s.v=0,0,0,0 end
     local g=throws.grip
-    if g then
-        local hand=puppet.Mesh:GetSocketLocation(g.bone)
+    local hand=g and puppet.Mesh:GetSocketLocation(g.bone)
+    if hand then
+        -- Let the wrist excite the bundle even when Bean is standing still.
+        -- Remove root movement already accounted for by the velocity spring.
+        if s.hx and dt>0 then
+            local dx,dy=hand.X-s.hx-anim.vx*dt,hand.Y-s.hy-anim.vy*dt
+            s.v=s.v-clamp((dx*math.cos(yaw)+dy*math.sin(yaw))*3,40)
+            s.u=s.u+clamp((dy*math.cos(yaw)-dx*math.sin(yaw))*3,40)
+        end
+        s.hx,s.hy=hand.X,hand.Y
+    end
+    local stride=math.sin(now*11)*math.min(14,math.sqrt(speed^2+side^2)*0.048)
+    s.v=s.v+((stride-s.x)*96-4.8*s.v)*dt
+    s.u=s.u+((stride*.65-s.y)*110-5*s.u)*dt
+    s.x,s.y=clamp(s.x+s.v*dt,34),clamp(s.y+s.u*dt,30)
+    if not CFG.jiggle_lights then s.x,s.y,s.u,s.v=0,0,0,0 end
+    if hand then
         local pitch,roll=math.rad(s.x),math.rad(s.y)
         local up=g.z*math.cos(roll)-g.y*math.sin(roll)
         local right=g.z*math.sin(roll)+g.y*math.cos(roll)
@@ -2342,7 +2401,10 @@ local function update_puppet(companion)
             if puppet.bHidden then return throws.strand.hide(throws.wire,true) end
             local hand=throws.strand.point(puppet.Mesh:GetSocketLocation(FName("LeftHand")))
             local bulb=throws.strand.point(gripBulb:K2_GetActorLocation())
-            if hand and bulb then throws.strand.update(throws.wire,now,hand,bulb,CFG.jiggle_lights) end
+            if hand and bulb then
+                throws.strand.update(throws.wire,now,hand,bulb,CFG.jiggle_lights,
+                    anim.yaw or target.yaw,throws.flight~=nil)
+            end
         end)
         if not ok then throws.strand.dispose(throws.wire);throws.wire=nil end
     end
@@ -2695,7 +2757,7 @@ town = require("town")({
     refine=function(row)
         local f=split_tab(row)
         local g=f[1]
-        if not CFG.send_particles or not f[2]:find("Cable",1,true) or
+        if not CFG.send_particles or is_neon(f) or not f[2]:find("Cable",1,true) or
             f[21]=="approx" or not anchored(f[20],f) then return end
         local queued=pending[g]
         local previous=queued and queued.f or cache[g]
@@ -3258,4 +3320,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.3")
+log("loaded v1.4.4")
