@@ -1,13 +1,25 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.5.0-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
 A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas815** and **Ctr1_sOftw4re**.
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
+
+## What's in LUTTNet 1.4.0
+
+Use **1.4.0 on both PCs**. This update uses the existing room relay.
+
+- **Bellflower Hardware** in Midtown opens separately for each player. The other Bean disappears during the introduction. Your friend can keep playing and enter the shop later.
+- **Yellowwood Drive** puts the two Beans side by side on the slope, with a short stagger in their steps. This only changes how the walk looks during the scene.
+- **String lights** hang from one paw with a single bulb in the other. The remote bundle swings with turns and throws. The flying bulb follows a short visual arc to the confirmed landing point, then the placed strand settles.
+- **Full cheer** still awards coins through the host. Guests get a visual copy of the burst and the coins on the ground. Collected coins disappear without paying out twice.
+- **Greetings** use **E** within 2.5 metres of your friend. There is no on-screen prompt. A nearby interaction takes priority. Both players can hear the greeting.
+
+Players have reported working NPC dialogue, shared story scenes, decoration placement and deletion through Yellowwood Drive. The new changes still need a two-PC playtest.
 
 ## Deadline To Full Release
 
@@ -80,7 +92,9 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-See the [v0.0.35 test report and two-PC checklist](docs/release-testing.md) for the automated results and outstanding gameplay checks.
+For **1.4.0**, test Bellflower with the host entering first, then with the guest entering first on a fresh save. Check that the other player keeps control, the scene plays once per player and both can move, turn and interact afterwards. Compare both views of the Yellowwood walk, warm white and multicolour throws, collected coins and greetings inside and outside 2.5 metres.
+
+The [earlier test report and two-PC checklist](docs/release-testing.md) covers the tutorial and save recovery.
 
 We will work through these in order. Tick each item after testing it with a host and guest.
 

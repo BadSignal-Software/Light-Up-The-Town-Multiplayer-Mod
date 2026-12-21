@@ -611,10 +611,12 @@ return function(api)
                 v[i]=a
             end
             if v[3]>=0 and v[3]<=275 then state.doors[f[3]]=v end
-        elseif f[1]=="presence" and key=="Suburb01" and #f==3 then
+        elseif f[1]=="presence" and (key=="Suburb01" or key=="Midtown") and #f==3 then
             if f[3]=="away" then state.away=now+1
             elseif f[3]=="back" then state.away=nil end
         elseif f[1]=="scene" and f[3] and f[3]:match("^LS_[%w_]+$") and #f[3]<100 then
+            -- Older builds broadcast Bellflower. Never start or retime it.
+            if f[3]=="LS_EmileMeet" then return end
             local t=tonumber(f[4])
             if t and t>=-0.25 and t<7200 then
                 state.clocks[f[3]]={time=t,at=now}
@@ -624,16 +626,26 @@ return function(api)
             end
         end
     end
-    local function clock(player,key,now,active)
+    local function clock(player,key,now,active,pawn)
         if not api.valid(player) then return end
-        if not player:IsPlaying() and not next(state.changed)
+        local playing=player:IsPlaying()
+        local shopPause=key=="Midtown" and now<(state.shopUntil or 0) and api.valid(pawn)
+            and (pawn["Cinematic Mode"]==true or pawn.CanMove==false)
+        if not playing and not shopPause and not next(state.changed)
             and (not state.pendingScene or state.pendingScene=="LS_HomeTutEnd") then return end
         local seq=player.Sequence
         if not api.valid(seq) then seq=player:GetSequence() end
         if not api.valid(seq) then return end
         local id=seq:GetFName():ToString()
         if not id:match("^LS_[%w_]+$") or id:match("^LS_Inactive") then return end
-        local playing=player:IsPlaying()
+        if id=="LS_EmileMeet" then
+            -- The shop Blueprint owns entry, dialogue pauses and input release.
+            if active and key=="Midtown" and (playing or (shopPause and player:IsPaused())) then
+                state.shopUntil=now+0.45
+                state.shotUntil=state.shopUntil
+            end
+            return
+        end
         if active and state.pendingScene==id and id~="LS_HomeTutEnd" then
             if not playing and not state.started[id] and not player:IsPaused() then
                 player:Play()
@@ -673,6 +685,10 @@ return function(api)
             local t=seconds(player)
             api.send(string.format("CAMP2\tscene\t%s\t%s\t%.3f",key,id,t))
             local other=state.clocks[id]
+            if (id=="LS_Suburb01Intro" and key=="Suburb01") or
+                (key~="TutHome" and other and now-other.at<0.8) then
+                state.walkUntil=now+0.4
+            end
             -- Tutorial music and dialogue use Wwise's real-time clock. A late
             -- heartbeat must never stretch the picture against that audio.
             slow=key~="TutHome" and other and now-other.at<0.8 and t-other.time>0.55+(now-other.at)
@@ -687,16 +703,6 @@ return function(api)
     end
     function S.tick(now,key,host,pawn,target,active,private)
         local hide=false
-        if active and key=="Suburb01" then
-            if private and now>=(state.nextAway or 0) then
-                api.send("CAMP2\tpresence\tSuburb01\taway")
-                state.nextAway=now+0.35
-            elseif not private and state.nextAway then
-                state.nextAway=nil
-                api.send("CAMP2\tpresence\tSuburb01\tback")
-            end
-            hide=private or now<(state.away or 0)
-        end
         state.following=active and not host and key=="TutHome"
         if now>=state.due then
             state.pendingScene=nil
@@ -705,7 +711,7 @@ return function(api)
                     state.clocks[id]=nil
                     if id~="LS_HomeTutEnd" then state.started[id]=nil end
                 elseif active and not host and (id=="LS_HomeTutEnd" and key=="TutHome"
-                    or id=="LS_EmileMeet" or id=="LS_Market_EmileStandInteraction") then
+                    or (id=="LS_Market_EmileStandInteraction" and key=="Market")) then
                     if not state.pendingScene or id=="LS_HomeTutEnd" then state.pendingScene=id end
                 end
             end
@@ -746,7 +752,7 @@ return function(api)
             state.due=now+0.25
             if active or next(state.changed) then
                 for _,player in ipairs(FindAllOf("LevelSequencePlayer") or {}) do
-                    local ok,err=pcall(clock,player,key,now,active)
+                    local ok,err=pcall(clock,player,key,now,active,pawn)
                     if not ok and not state.warned then
                         state.warned=true
                         api.log("scene clock: %s",tostring(err))
@@ -791,7 +797,40 @@ return function(api)
             endingStep(now,true)
         end
         if active and key=="TutHome" and (state.clocks.LS_HomeTutEnd or now<(state.endCamera or 0) or m.pawn) then hide=true end
-        return hide
+        if active and (key=="Suburb01" or key=="Midtown") then
+            private=private or (key=="Midtown" and now<(state.shopUntil or 0))
+            if private and now>=(state.nextAway or 0) then
+                api.send("CAMP2\tpresence\t"..key.."\taway")
+                state.nextAway=now+0.35
+            elseif not private and state.nextAway then
+                state.nextAway=nil
+                api.send("CAMP2\tpresence\t"..key.."\tback")
+            end
+            hide=private or now<(state.away or 0)
+        end
+        return hide,private
+    end
+    -- Render the walking companion one sample behind on shared marks.
+    -- Keep the real movement packets untouched for gameplay and interactions.
+    function S.companion(now,host,pawn,target)
+        if now>=(state.walkUntil or 0) or not target or now-target.t>0.5 or not api.valid(pawn) then
+            state.walkLast,state.walkPrev=nil,nil
+            return
+        end
+        if target~=state.walkLast then state.walkPrev,state.walkLast=state.walkLast,target end
+        local prev=state.walkPrev
+        local p=prev and now-prev.t<0.24 and prev or target
+        local here=pawn:K2_GetActorLocation()
+        if (p.x-here.X)^2+(p.y-here.Y)^2>180^2 or math.abs(p.z-here.Z)>100 then return end
+        local yaw=math.rad(p.yaw)
+        local x,y=-math.sin(yaw),math.cos(yaw)
+        local lateral=(p.x-here.X)*x+(p.y-here.Y)*y
+        local shift=(host and 84 or -84)-lateral
+        return {x=p.x+x*shift,y=p.y+y*shift,z=p.z}
+    end
+    function S.busy(now)
+        return state.lock or state.map.pawn or now<(state.shotUntil or 0)
+            or now<(state.away or 0) or state.nextAway
     end
     return S
 end

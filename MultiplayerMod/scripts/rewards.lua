@@ -9,6 +9,7 @@ return function(api)
     function R.reset()
         for _,v in pairs(visuals) do destroy(v) end
         R.full=false
+        R.tracked,R.warned={},nil
         visuals,nextScan,refresh,last,frame,expires,burstUntil={},0,0,"",nil,0,0
     end
     R.reset()
@@ -31,22 +32,40 @@ return function(api)
         end)
         if not ok then api.log("coin reward hook unavailable: %s",tostring(err)) end
     end
+    local function bounded(n,limit)
+        if type(n)=="number" and math.abs(n)<=limit then return n end
+    end
+    local function sample(coin)
+        if not api.valid(coin) or coin.bHidden or coin.CoinCollected==true then return end
+        local id=api.guid(coin.CoinGUID)
+        if not id or id=="0:0:0:0" or api.collected(id) then return end
+        if coin.UsePhysics~=true and not R.tracked[id] then return end
+        local part=coin.StaticMesh
+        if not api.valid(part) then return end
+        -- Copy coordinates before the next reflected call. UE4SS can return
+        -- partial rotators as the pickup settles. Orientation is optional.
+        local p=part:K2_GetComponentLocation()
+        local x,y,z=bounded(p.X,1e7),bounded(p.Y,1e7),bounded(p.Z,1e7)
+        if not x or not y or not z then return end
+        local ok,r=pcall(function() return part:K2_GetComponentRotation() end)
+        if not ok or not r then r={} end
+        local pitch,yaw,roll=bounded(r.Pitch,360),bounded(r.Yaw,360),bounded(r.Roll,360)
+        local scale=part.RelativeScale3D
+        local size=scale and bounded(scale.X,10)
+        return id,string.format("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.3f",
+            id,x,y,z,pitch or 0,yaw or 0,roll or 0,size and size>0 and size or 1)
+    end
     local function capture(now,key)
-        local rows={}
+        local rows,seen={},{}
         for _,coin in ipairs(FindAllOf("BP_Coin_C") or {}) do
-            if api.valid(coin) and coin.UsePhysics==true and not coin.bHidden and coin.CoinCollected~=true then
-                local part=coin.StaticMesh
-                local id=api.guid(coin.CoinGUID)
-                if api.valid(part) and id~="0:0:0:0" and not api.collected(id) then
-                    -- Physics can move the mesh independently of its actor root.
-                    local p,r=part:K2_GetComponentLocation(),part:K2_GetComponentRotation()
-                    local scale=part.RelativeScale3D
-                    rows[#rows+1]=string.format("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.3f",
-                        id,p.X,p.Y,p.Z,r.Pitch,r.Yaw,r.Roll,scale.X)
-                    if #rows>=64 then break end
-                end
+            local ok,id,row=pcall(sample,coin)
+            if ok and row and not seen[id] then
+                seen[id]=true
+                rows[#rows+1]=row
+                if #rows>=64 then break end
             end
         end
+        R.tracked=seen
         table.sort(rows)
         local data=table.concat(rows,";")
         if data~=last or (data~="" and now>=refresh) then
@@ -110,8 +129,12 @@ return function(api)
                 if not api.valid(v.actor) then
                     if budget>0 and now>=(v.retry or 0) then
                         budget,v.retry=budget-1,now+0.5
-                        local ok=pcall(spawn,v,p,r,n[7])
-                        if not ok then destroy(v);v.actor=nil end
+                        local ok,err=pcall(spawn,v,p,r,n[7])
+                        if not ok then
+                            destroy(v)
+                            v.actor=nil
+                            if not R.warned then R.warned=true;api.log("coin display: %s",tostring(err)) end
+                        end
                     end
                 elseif v.last~=n then
                     v.actor:K2_SetActorLocationAndRotation(p,r,false,{},true)

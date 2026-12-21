@@ -68,8 +68,51 @@ pl.Sequence.GetFName=function() return {ToString=function() return "LS_EmileMeet
 function pl:IsPlaying() return plays>0 end
 function pl:IsPaused() return false end
 function pl:Play() plays=plays+1 end
-s=make({controller=function() return pc end,send=function() end,log=print,valid=function(x) return x~=nil end})
-s.receive({"scene","Market","LS_EmileMeet","1"},false,"Market","Market",10)
+s=make({controller=function() return pc end,send=function(v) sent[v]=true end,log=print,valid=function(x) return x~=nil end})
+-- A clock from an old build must never start the shop or lock the guest.
+for i=1,8 do
+    s.receive({"scene","Midtown","LS_EmileMeet","1"},false,"Midtown","Midtown",i)
+    assert(not s.tick(i,"Midtown",false,out,target,true))
+    assert(plays==0 and locks==0 and rate==1)
+end
+for _,host in ipairs({true,false}) do
+    s.reset()
+    sent={}
+    plays=1
+    local hide,personal=s.tick(1,"Midtown",host,out,target,true)
+    assert(hide and personal and sent["CAMP2\tpresence\tMidtown\taway"])
+    for packet in pairs(sent) do assert(not packet:find("scene")) end
+    assert(plays==1 and locks==0)
+    plays=0
+    -- A native dialogue pause keeps the room private. A paused final
+    -- frame after control is returned must not keep the other Bean hidden.
+    function pl:IsPaused() return true end
+    out.CanMove=false
+    assert(s.tick(1.3,"Midtown",host,out,target,true))
+    out.CanMove=true
+    assert(not s.tick(1.8,"Midtown",host,out,target,true))
+    function pl:IsPaused() return false end
+    assert(sent["CAMP2\tpresence\tMidtown\tback"])
+    s.receive({"presence","Midtown","away"},host,"Midtown","Midtown",2)
+    hide,personal=s.tick(2,"Midtown",host,out,target,true)
+    assert(hide and not personal and locks==0)
+    assert(not s.tick(3.1,"Midtown",host,out,target,true))
+end
+s.reset()
+pl.Sequence.GetFName=function() return {ToString=function() return "LS_Suburb01Intro" end} end
+plays=1
+s.tick(4,"Suburb01",true,out,target,true)
+local p1={x=target.x,y=target.y,z=target.z,t=4,yaw=0}
+local p2={x=target.x+20,y=target.y,z=target.z-5,t=4.1,yaw=0}
+assert(s.companion(4,true,barn,p1).y==target.y+84)
+local pos=s.companion(4.1,true,barn,p2)
+assert(pos.x==p1.x and pos.z==p1.z and pos.y==target.y+84)
+assert(s.companion(4.1,false,barn,p2).y==target.y-84)
+assert(not s.companion(5,true,barn,p2) and p2.y==target.y)
+plays=0
+s.reset()
+pl.Sequence.GetFName=function() return {ToString=function() return "LS_Market_EmileStandInteraction" end} end
+s.receive({"scene","Market","LS_Market_EmileStandInteraction","1"},false,"Market","Market",10)
 s.tick(10,"Market",false,out,target,true)
 s.tick(10.4,"Market",false,out,target,true)
 assert(plays==1 and locks==1)

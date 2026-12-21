@@ -578,13 +578,29 @@ local function puppet_tests()
     UEHelpers.GetWorld=function() return world end
     StaticFindObject=function() return object("Class") end
     findObj=function(s) return object(s==heldLights and "SkeletalMesh" or "Material") end
+    local tool=object("BP_Item_Cable_StringLight_C")
+    local lead=object("StaticMeshComponent")
+    lead.StaticMesh=object("StaticMesh")
+    function lead.StaticMesh:GetFullName() return "StaticMesh /Game/Meshes/Decorations/bigbulb.bigbulb" end
+    function tool:K2_GetRootComponent() return lead end
+    function tool:GetComponentByClass() return comp end
+    function tool:K2_GetActorLocation() return {X=0,Y=0,Z=0} end
+    function comp:K2_GetComponentScale() return {X=.639,Y=.639,Z=.639} end
+    comp.SkeletalMesh=object("SkeletalMesh")
+    function comp.SkeletalMesh:GetFullName() return "SkeletalMesh "..heldLights end
+    pawn.EquippedItem=tool
+    local desc=describe_held(pawn)
+    assert(desc.mesh==heldLights and desc.sx==.639 and desc.palette==read_palette(comp))
+    heldDesc=desc
+    function tool:GetComponentByClass() return nil end
+    assert(describe_held(pawn)==desc,"lost the bundle during a segment change")
     local light="H\tK\t"..heldLights.."\t0.639\t0.639\t0.639\tObjectLeft\tNone\t0\t0\t0\t0\t0\t0"
     handle(light.."\t"..read_palette(comp));update_held_visual()
     assert(heldVisual==visual and visual.bone=="LeftHand" and visual.scale.X==0.639)
     assert(comp.sim==false and comp.collision==0 and visual.collision==false)
     assert(colors.Color06.G==0.25)
     handle((light:gsub("ObjectLeft","ObjectRight")));update_held_visual()
-    assert(visual.bone=="RightHand")
+    assert(visual.bone=="LeftHand","legacy hand estimate moved the loop to the throwing hand")
     visual.deleted=false
     handle("H\t-");update_held_visual()
     assert(visual.deleted and not heldVisual)
