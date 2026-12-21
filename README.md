@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.6-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.7-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,15 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.6
+## What's in LUTTNet 1.4.7
 
-Use **LUTTNet 1.4.6**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. No relay update is needed.
+Use **LUTTNet 1.4.7**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. No relay update is needed.
+
+When you string lights between two lamps, the loose end stays connected to the last lamp as you walk away. Press **X** to snip it. The other player should see the loose end disappear while the lights between the lamps stay up.
+
+**Two-PC check** – In Midtown, throw to one lamp, walk away, then throw to the next lamp. Wait a minute and turn around. Check the other player's view before and after pressing X. Start a fresh string, then swap roles and repeat.
+
+### Connection changes in 1.4.6
 
 - The room helper reads waiting replies before checking for a timeout. Incoming gameplay also counts as a sign that the connection is alive.
 - Brief locks on the local sync files are retried while the connection stays active. If the host actually disconnects, the guest can still take over.
