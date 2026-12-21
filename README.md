@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.1-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.2-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,19 +9,20 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.1
+## What's in LUTTNet 1.4.2
 
-Use **1.4.1 on both PCs** and update Mod Manager to **1.1.1** for the companion pause-menu change. This update uses the existing room relay.
+Use **LUTTNet 1.4.2** and **Mod Manager 1.1.2** on both PCs. This update uses the existing room relay.
 
 - **Bellflower Hardware** in Midtown opens separately for each player. The other Bean disappears during the introduction. Your friend can keep playing and enter the shop later.
 - **Yellowwood Drive** puts the two Beans side by side on the slope, with a short stagger in their steps. This only changes how the walk looks during the scene.
-- **String lights** have a larger leading bulb connected to the bundle by a hanging wire. The remote player uses a stable bundle size and checks for colour changes even when the game reuses a tool. Neon and lantern strings have their own tips.
-- **Throws** use the aim point when available to start a visual arc with the arm animation. The confirmed placement determines where the strand lands. Without an aim point the arc starts when the placement arrives.
-- **Pause menus** use the current widget tree for multiplayer controls. This addresses a potential crash when a menu is replaced or closed during play.
+- **String lights** use the game's cable simulation between the bundle hand and the larger leading bulb. Neon and lantern strings keep their own tips.
+- **Throws** detach the bulb from the moving hand during flight. A confirmed placement corrects the aim prediction. When the preview points straight up or down, the mod waits for the actual landing point.
+- **Window mode** stays local to each PC. Multiplayer checks for unexpected fullscreen changes during loading and when creating the other Bean. Mod Manager leaves F11 free by default.
+- **Pause menus** check widget types before reading their children. Mod Manager updates button labels while the menu is active and drops them when it closes.
 - **Full cheer** still awards coins through the host. Guests get a visual copy of the burst and the coins on the ground. Collected coins disappear without paying out twice.
 - **Greetings** use **E** within 2.5 metres of your friend. There is no on-screen prompt. A nearby interaction takes priority. Both players can hear the greeting.
 
-Players have confirmed independent Bellflower introductions on 1.4.0. The new light visuals and crash changes still need a two-PC playtest.
+Players have confirmed independent Bellflower introductions on 1.4.0 and improved bulb positioning on 1.4.1. The new cable, window mode and pause changes still need a two-PC playtest.
 
 ## Deadline To Full Release
 
@@ -94,7 +95,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-For **1.4.1**, switch repeatedly between warm white, multicolour, neon and both lantern sizes on each PC. Check the bulb, wire, throw and landing from the other player's view. Cut and replace a strand, equip a prop, then try the lights again after changing maps. Open and close pause several times between shop purchases and check both players can still move and decorate.
+For **1.4.2**, join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
 
 The [earlier test report and two-PC checklist](docs/release-testing.md) covers the tutorial and save recovery.
 

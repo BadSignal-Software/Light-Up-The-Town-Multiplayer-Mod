@@ -42,12 +42,17 @@ return function(R,log)
         local v=w:GetVisibility()
         if v~=0 and v~=3 and v~=4 then return end
         path(w)
+        -- On UE4SS a missing member can be a truthy TrivialObject. Only
+        -- call UPanelWidget functions on instances of that engine class.
+        local panelClass=StaticFindObject("/Script/UMG.PanelWidget")
+        local userClass=StaticFindObject("/Script/UMG.UserWidget")
+        if not valid(panelClass) or not valid(userClass) then return end
         local function visit(node,depth)
             if depth>24 or not valid(node) then return end
             path(node)
-            if node.GetChildrenCount then
+            if node:IsA(panelClass) then
                 for i=0,node:GetChildrenCount()-1 do visit(node:GetChildAt(i),depth+1) end
-            elseif valid(node.WidgetTree) then
+            elseif node:IsA(userClass) and valid(node.WidgetTree) then
                 visit(node.WidgetTree.RootWidget,depth+1)
             end
         end
@@ -568,6 +573,7 @@ return function(R,log)
         R.poll()
         if R.loadingSave() then
             if not loading then
+                if R.captureDisplay then R.captureDisplay() end
                 loading=true
                 R.onTitle=false
                 clear(true)

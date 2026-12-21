@@ -10,13 +10,16 @@ local env=setmetatable({
     throws={strand=dofile("MultiplayerMod/scripts/strand.lua")},anim={vx=0,vy=0},target={yaw=0},
     heldBadMesh={},heldLights="bundle",CFG={held_use_hand_bone=true,jiggle_lights=true,sync_animation=true},
     UEHelpers={GetWorld=function() return world end},log=error,vlog=noop,
-    short=identity,FName=identity,StaticFindObject=identity,show_palette=noop,
+    short=identity,FName=identity,StaticFindObject=function(p)
+        if not p:find("CableActor") then return p end
+    end,show_palette=noop,
     step=function(_,fn) return fn() end,isvalid=function(v) return v~=nil end,
     class_name=function(v) return v.class end,
     neon_material=function() return "neon" end,
     findObj=function(path) return {class=(path=="bundle" or path:find("LanternHeldItem")) and "SkeletalMesh" or "StaticMesh",path=path} end
 },{__index=_G})
 assert(load(src:match("function throws%.tool%b().-\nend"),"tool","t",env))()
+assert(load(src:match("function throws%.hold%b().-\nend"),"hold","t",env))()
 function world:SpawnActor(cls)
     local c={SetMobility=noop,SetSimulatePhysics=noop,SetSkeletalMesh=noop,SetVisibility=noop,SetHiddenInGame=noop}
     function c:SetStaticMesh(m) self.mesh=m.path end
@@ -27,6 +30,10 @@ function world:SpawnActor(cls)
     function a:IsValid() return not self.dead end
     function a:K2_DestroyActor() self.dead=true end
     function a:K2_AttachToComponent(p,bone) self.parent,self.bone=p,bone;return true end
+    function a:K2_DetachFromActor(x,y,z)
+        assert(x==1 and y==1 and z==1)
+        self.parent,self.bone=nil,nil
+    end
     function a:SetActorEnableCollision(b) self.blocks=b end
     function a:GetActorBounds(_,origin,extent)
         extent.X,extent.Y,extent.Z=3,4,25
@@ -35,7 +42,10 @@ function world:SpawnActor(cls)
     function a:K2_GetActorLocation() return {X=10,Y=10,Z=10} end
     function a:K2_SetActorRotation(r) self.rot=r end
     function a:K2_SetActorLocationAndRotation(p,r) self.pos,self.rot=p,r end
-    function a:K2_SetActorLocation(p) self.pos=p end
+    function a:K2_SetActorLocation(p)
+        assert(self.parent==nil,"bulb still attached during flight")
+        self.pos=p
+    end
     function a:K2_SetActorRelativeLocation(p) self.offset=p end
     function a:GetAddress() return self end
     function a:SetActorScale3D(s) self.scale=s end
@@ -55,7 +65,7 @@ env.heldWanted={kind="K",mesh="bundle",attach="ObjectRight",socket="None",sx=1,s
 env.build_held_visual()
 assert(actors[1].bone=="LeftHand")
 assert(#actors==7 and actors[2].parent==mesh and actors[2].bone=="RightHand")
-assert(actors[2].scale.X==8/25)
+assert(actors[2].scale.X==9.5/25)
 assert(actors[2].StaticMeshComponent.mesh=="/Game/Meshes/Decorations/bigbulb.bigbulb")
 assert(actors[2].blocks==false and actors[2].StaticMeshComponent.collision==0)
 env.swing_held(0)
@@ -91,17 +101,27 @@ assert(math.abs(x-160)+math.abs(y-30)+math.abs(z-bulb.pos.Z)<.001)
 t.advance(dt)
 assert(bulb.pos.X==310 and bulb.pos.Y==50 and bulb.pos.Z==90)
 t.advance(dt+.04)
-assert(not t.flight and bulb.offset.X==4 and bulb.offset.Z==3)
+assert(not t.flight and bulb.offset.X==4 and bulb.offset.Z==3 and bulb.bone=="RightHand")
 assert(t.launch(f,1))
 t.advance(1.05,true)
 assert(not t.flight)
+t.aim={at=1.2,p={X=10,Y=10,Z=800}}
+t.advance(1.2)
+assert(not t.flight,"predicted hit directly above hand")
+assert(t.launch({"wall",[13]=10,[14]=10,[15]=800},1.3))
+t.advance(1.4,true)
 t.aim={at=2,p={X=220,Y=0,Z=33}}
 t.advance(2)
 t.advance(2.15)
 assert(bulb.pos.X>10 and bulb.pos.X<220 and t.flight and not t.flight.id)
+local mid=bulb.pos
 assert(t.launch(f,2.15)<dt)
+t.advance(2.15)
+assert(bulb.pos.X==mid.X and bulb.pos.Y==mid.Y and bulb.pos.Z==mid.Z,"correction jumped")
 t.advance(2.6)
 assert(bulb.pos.X==310,"landing must use confirmed target")
+t.advance(2.65)
+assert(not t.flight and bulb.bone=="RightHand")
 env.heldWanted.palette="neon:ht"
 env.build_held_visual()
 assert(t.grip and actors[9].StaticMeshComponent.mat=="neon")

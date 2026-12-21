@@ -1,4 +1,4 @@
--- LUTTNet v1.4.1 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.2 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -1836,6 +1836,18 @@ local function set_held_wanted(f)
     end
 end
 
+function throws.hold()
+    local right,sock
+    if CFG.held_use_hand_bone and isvalid(puppet.Mesh) and puppet.Mesh:DoesSocketExist(FName("RightHand")) then
+        right,sock=puppet.Mesh,FName("RightHand")
+    else
+        right,sock=puppet.ObjectRight,FName("None")
+    end
+    assert(isvalid(right) and class_name(right):find("Component",1,true))
+    assert(gripBulb:K2_AttachToComponent(right,sock,2,2,1,false)~=false)
+    gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true)
+end
+
 local function build_held_visual()
     local w = heldWanted
     if not w or not isvalid(puppet) then destroy_held_visual();return end
@@ -1977,15 +1989,7 @@ local function build_held_visual()
             c:SetMobility(2)
             c:SetCollisionEnabled(0)
             c:SetStaticMesh(bulb)
-            local right,sock
-            if CFG.held_use_hand_bone and isvalid(puppet.Mesh) and puppet.Mesh:DoesSocketExist(FName("RightHand")) then
-                right,sock=puppet.Mesh,FName("RightHand")
-            else
-                right,sock=puppet.ObjectRight,FName("None")
-            end
-            assert(isvalid(right) and class_name(right):find("Component",1,true))
-            assert(gripBulb:K2_AttachToComponent(right,sock,2,2,1,false)~=false)
-            gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true)
+            throws.hold()
             local extent={}
             pcall(function() gripBulb:GetActorBounds(false,{},extent,false) end)
             local radius=extent.X and extent.Y and extent.Z and math.max(extent.X,extent.Y,extent.Z)
@@ -1999,8 +2003,10 @@ local function build_held_visual()
                 if isvalid(tube) then c:SetMaterial(0,tube) end
             elseif w.palette then pcall(show_palette,c,w.palette) end
             revealHeld(gripBulb,"S")
-            local wire,why=throws.strand.make(world,{X=loc.X,Y=loc.Y,Z=loc.Z},neon,
-                {asset=findObj,carrier=carrier,valid=isvalid,class=class_name})
+            local wire,why=throws.strand.make(world,throws.strand.point(gripBulb:K2_GetActorLocation()),neon,
+                {asset=findObj,carrier=carrier,valid=isvalid,class=class_name,
+                 cable=StaticFindObject("/Script/CableComponent.CableActor"),
+                 start=parent,socket=FName(socketName),tip=c,none=FName("None")})
             throws.wire=wire
             if not wire and not throws.wireWarning then throws.wireWarning=true;log("lead wire: %s",tostring(why)) end
         end)
@@ -2018,34 +2024,49 @@ end
 -- queue creates a decoration, with the sender's final anchors and curve.
 function throws.land()
     throws.flight=nil
-    if isvalid(gripBulb) then
-        pcall(function() gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true) end)
+    if isvalid(gripBulb) and isvalid(puppet) then
+        if not pcall(throws.hold) then
+            destroy_held_visual()
+            heldDirty=true
+        end
     end
 end
 
 function throws.launch(f,now)
     if not CFG.sync_animation or not isvalid(gripBulb) or gripBulb.bHidden
         or not isvalid(puppet) or puppet.bHidden then return end
-    local p=gripBulb:K2_GetActorLocation()
+    local b=throws.flight
+    local p=b and {X=b.x,Y=b.y,Z=b.z} or throws.strand.point(gripBulb:K2_GetActorLocation())
+    if not p then return end
     local x,y,z=tonumber(f[13]),tonumber(f[14]),tonumber(f[15])
     if not (x and y and z) then return end
     local dx,dy,dz=x-p.X,y-p.Y,z-p.Z
     local d=math.sqrt(dx*dx+dy*dy+dz*dz)
     if not (d>15 and d<5000) then return end
     local predicted=f[1]==false
-    local b=throws.flight
+    -- The cursor hit may still be on Bean's capsule when a montage
+    -- starts. Only confirmed endpoints may produce near-vertical shots.
+    if predicted and dx*dx+dy*dy<32^2 then return end
     if not predicted and b and not b.id then
-        b.id,b.dx,b.dy,b.dz=f[1],x-b.x,y-b.y,z-b.z
+        b.id=f[1]
+        local t=math.min(1,math.max(0,(now-b.start)/b.duration))
+        b.correction={t=t,x=dx-b.dx,y=dy-b.dy,z=dz-b.dz}
+        b.landed=false
         return math.max(0,b.start+b.duration-now)
     end
     if b then return end
     if not predicted then
         throws.aim=nil
-        if throws.lastAim and now-throws.lastAim<.42 then throws.lastAim=nil;return end
+        local last=throws.lastAim
+        throws.lastAim=nil
+        if last and now-last.at<.42 and (last.x-x)^2+(last.y-y)^2+(last.z-z)^2<40^2 then return end
     end
-    local duration=math.min(.54,.24+d/4150)
+    local duration=math.min(.54,.30+d/4150)
     -- The separate T event already has a GUID-based fallback. An edit can
     -- arrive before it, so never enqueue another arm animation here.
+    -- KeepWorld on all three channels. While attached, the animated hand
+    -- can overwrite world movement after the network tick.
+    gripBulb:K2_DetachFromActor(1,1,1)
     throws.flight={id=f[1],start=now,duration=duration,x=p.X,y=p.Y,z=p.Z,
         dx=dx,dy=dy,dz=dz,height=math.min(75,d*0.11)}
     return duration
@@ -2065,12 +2086,17 @@ function throws.advance(now,hidden)
     if hidden or not isvalid(gripBulb) then return throws.land() end
     local t=math.max(0,math.min(1,(now-b.start)/b.duration))
     if b.landed then
-        if not b.id then throws.lastAim=now end
+        if not b.id then throws.lastAim={at=now,x=b.x+b.dx,y=b.y+b.dy,z=b.z+b.dz} end
         return throws.land()
     end
     local ok=pcall(function()
-        gripBulb:K2_SetActorLocation({X=b.x+t*b.dx,Y=b.y+t*b.dy,
-            Z=b.z+t*b.dz+4*t*(1-t)*b.height},false,{},true)
+        local x,y,z=b.x+t*b.dx,b.y+t*b.dy,b.z+t*b.dz+4*t*(1-t)*b.height
+        local c=b.correction
+        if c then
+            local k=c.t>=1 and 1 or math.max(0,(t-c.t)/(1-c.t))
+            x,y,z=x+k*c.x,y+k*c.y,z+k*c.z
+        end
+        gripBulb:K2_SetActorLocation({X=x,Y=y,Z=z},false,{},true)
     end)
     if not ok then return throws.land() end
     b.landed=t>=1
@@ -2114,17 +2140,20 @@ local function safeProxy(p)
 end
 
 local anim = {}
+throws.display=require("display")(UEHelpers.GetEngine,isvalid)
 local function spawn_puppet()
     local localPawn=getPawn()
     if not isvalid(localPawn) or class_name(localPawn)~="BP_HolidayCharacter_C" then return end
     local cls = findObj(CFG.puppet_class)
     if not cls then return log("puppet class not found: %s", CFG.puppet_class) end
     local world = UEHelpers.GetWorld()
+    local mode=throws.display.capture()
     local ok, p = pcall(function()
         -- BeginPlay runs before collision can be disabled. Start above the
         -- trigger volumes, then move to the target in update_puppet this tick.
         return world:SpawnActor(cls, { X = target.x, Y = target.y, Z = target.z+3000 }, { Pitch = 0, Yaw = target.yaw, Roll = 0 })
     end)
+    throws.display.restore(mode)
     if not ok or not p or not p:IsValid() then return log("puppet spawn failed: %s", tostring(p)) end
     if not safeProxy(p) then
         log("proxy acquired control or ownership unknown; abandoning spawn")
@@ -2213,9 +2242,9 @@ local function swing_held(now)
         s.kick=throws.kick
         s.v,s.u=s.v-180,s.u+100
     end
-    local stride=math.sin(now*11)*math.min(8,math.sqrt(speed^2+side^2)*0.025)
-    s.v=s.v+((stride-s.x)*129-6*s.v)*dt
-    s.u=s.u+((stride*.45-s.y)*142-7*s.u)*dt
+    local stride=math.sin(now*11)*math.min(11,math.sqrt(speed^2+side^2)*0.035)
+    s.v=s.v+((stride-s.x)*129-5*s.v)*dt
+    s.u=s.u+((stride*.55-s.y)*142-6*s.u)*dt
     s.x,s.y=clamp(s.x+s.v*dt,28),clamp(s.y+s.u*dt,26)
     if not CFG.jiggle_lights then s.x,s.y,s.u,s.v=0,0,0,0 end
     local g=throws.grip
@@ -2768,6 +2797,9 @@ function travel.tick()
     end
     local key = pawn and isvalid(w) and (travel.role and campaign.location() or w:GetFullName()) or "-"
     if key ~= travel.map then
+        if connected and travel.role and travel.map~="-" and key=="-" then
+            travel.displayMode=throws.display.capture()
+        end
         -- Old world objects can already be tearing down.
         if travel.map ~= "-" and key ~= "-" then
             puppet, heldVisual, gripBulb, throws.wire = nil, nil, nil, nil
@@ -2787,6 +2819,10 @@ function travel.tick()
         and os.clock() - connectedAt >= CFG.puppet_delay and os.clock() >= (travel.retry or 0) then
         travel.retry = os.clock()+1
         travel.ready = snapshot(true,travel.role and key or nil)
+        if travel.ready and travel.displayMode then
+            throws.display.restore(travel.displayMode)
+            travel.displayMode=nil
+        end
     end
 end
 
@@ -2863,6 +2899,7 @@ local function handle(line)
         travel.reset()
         send("WORLD\t" .. travel.map)
     elseif kind == "BYE" then
+        travel.displayMode=nil
         travel.dialogue.reset()
         coats.reset()
         travel.scenes.reset()
@@ -3196,6 +3233,9 @@ do
             return mgr~=nil and mgr.DecorationsFullyLoaded~=false
         end,function() return connected end)
         travel.notify=rooms.notify
+        rooms.captureDisplay=function()
+            travel.displayMode=throws.display.capture()
+        end
         travel.loading=rooms.loadingSave
         travel.joining=function() return rooms.role=="join" and rooms.loadingSave() end
         travel.rememberCheer=rooms.rememberCheer
@@ -3218,4 +3258,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.1")
+log("loaded v1.4.2")
