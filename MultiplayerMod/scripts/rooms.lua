@@ -16,6 +16,8 @@ return function(base, log, gameplayReady, direct)
         capacity="The relay is full", busy="Relay busy. Try again in a minute.",
         backup="Backup failed. Wait for autosave, then retry.", config="Check room_url.txt",
         offline="Relay unavailable. Please try again.", retry="Connection lost. Reconnecting...",
+        interrupted="Room connection lost. Check who is hosting before rejoining.",
+        syncfile="Can't access local sync files. Check room_error.txt.",
         closed="Disconnected", copied="Room code copied", clipboard="Copy failed. Use the code shown.",
         version="Version mismatch. Check the relay and both mods."
     }

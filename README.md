@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.5-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.6-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,17 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.5
+## What's in LUTTNet 1.4.6
 
-For this test, use **LUTTNet 1.4.5**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. The relay stays the same.
+Use **LUTTNet 1.4.6**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. No relay update is needed.
+
+- The room helper reads waiting replies before checking for a timeout. Incoming gameplay also counts as a sign that the connection is alive.
+- Brief locks on the local sync files are retried while the connection stays active. If the host actually disconnects, the guest can still take over.
+- Bean's first position is processed after the map sent with it, so it can be used as soon as both players are in the same area.
+
+**Two-PC check** – Resume in Midtown, stand still until the other Bean appears, then walk together for a minute. Check that the original host stays in charge. If the connection drops, keep both UE4SS logs and the latest room_error.txt from each LUTTNet folder. Check the timestamp since an older error may still be there.
+
+### Lighting changes in 1.4.5
 
 - **Neon** hangs in a shallow vertical curve between its anchors. The shape comes from the distance between them so stray hand positions can't pull it sideways.
 - **Partly placed strings** send the first attachment with the held item. The other end follows the moving hand. The thicker wire droops more as the player walks away.

@@ -19,6 +19,12 @@ public sealed class RoomClient
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly byte[] buffer=new byte[262144];
     readonly byte[] lines=new byte[65536];
+    readonly StringBuilder pendingInbox=new StringBuilder();
+    long inboxBlocked, outboxBlocked;
+    string hello;
+    bool cleanup;
+    long cleanupAt;
+    string operation="idle";
     string instance, role="-", name="-", code="-", peer="-", ticket="-", phase="idle";
     string notice="-", ping="-", peerPing="-", lastStatus="";
     long serial, offset, nextPing, lastReply, nextStatus, retryAt, nextLive;
@@ -44,19 +50,30 @@ public sealed class RoomClient
         return null;
     }
 
-    static void WritePipe(string file,string data,bool append)
+    static bool Busy(IOException error)
     {
-        for(int i=0;;i++) {
-            try {
-                if(append) File.AppendAllText(file,data,Utf8);
-                else File.WriteAllText(file,data,Utf8);
-                return;
-            } catch(IOException ex) {
-                // Retry a sharing violation on open only, never a partial write.
-                if((ex.HResult & 0xffff)!=32 || i>=5) throw;
-                Thread.Sleep(10);
-            }
+        int code=error.HResult & 0xffff;
+        return code==32 || code==33;
+    }
+
+    static bool ReplacePipe(string path,string marker)
+    {
+        FileStream file;
+        try { file=new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.Read); }
+        catch(IOException ex) { if(Busy(ex)) return false; throw; }
+        using(file) {
+            byte[] bytes=Utf8.GetBytes(marker);
+            file.Write(bytes,0,bytes.Length);
         }
+        return true;
+    }
+
+    void CleanPipes()
+    {
+        cleanupAt=Now+250;
+        try { cleanup=!(ReplacePipe(Inbox,"BYE\n") && ReplacePipe(Outbox,"")); }
+        catch(IOException) { cleanup=true; }
+        catch(UnauthorizedAccessException) { cleanup=true; }
     }
 
     string HostCheckpoint()
@@ -73,9 +90,26 @@ public sealed class RoomClient
 
     void BeginPlay()
     {
-        WritePipe(Outbox,"",false);
-        WritePipe(Inbox,"HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n",false);
-        offset=0; playing=true; staging=false; phase="playing"; retries=0; Notify("playing");
+        cleanup=false;
+        hello="HELLO\t"+role+"\t"+Guid.NewGuid().ToString("N")+"\n";
+        inboxBlocked=Now;
+        offset=0; playing=true; staging=false; retries=0;
+    }
+
+    bool StartPipes()
+    {
+        if(hello==null) return true;
+        operation="start-pipes";
+        // Keep receiving while the game releases its previous session files.
+        if(!ReplacePipe(Outbox,"") || !ReplacePipe(Inbox,hello)) {
+            if(Now-inboxBlocked>=10000) throw new IOException();
+            return false;
+        }
+        hello=null;
+        inboxBlocked=0;
+        phase="playing";
+        Notify("playing");
+        return true;
     }
     string world="-", visibility="private";
     // Match the running Steam account to its locally cached profile name.
@@ -148,12 +182,14 @@ public sealed class RoomClient
 
     void EndPlay()
     {
+        pendingInbox.Clear();
+        hello=null;
+        inboxBlocked=outboxBlocked=0;
         if(playing) {
             playing=false;
             // The socket has stopped forwarding. Don't retain a session's
             // traffic or let an old HELLO and queued edits survive a rejoin.
-            try { WritePipe(Inbox,"BYE\n",false); WritePipe(Outbox,"",false); }
-            catch(IOException) { Notify("offline"); }
+            CleanPipes();
         }
         staging=false; checkpoint="-";
         transportReady=sentCheckpoint=mounted=peerMounted=false;
@@ -177,6 +213,7 @@ public sealed class RoomClient
 
     void Send(string msg)
     {
+        operation="send";
         byte[] data=Utf8.GetBytes(msg);
         using(var timeout=new CancellationTokenSource(5000))
             socket.SendAsync(new ArraySegment<byte>(data),WebSocketMessageType.Text,true,
@@ -185,6 +222,7 @@ public sealed class RoomClient
 
     void Connect()
     {
+        operation="connect";
         string url=Read("room_url.txt");
         if(!Uri.TryCreate(url,UriKind.Absolute,out endpoint) ||
            (endpoint.Scheme!="wss" && !(endpoint.Scheme=="ws" && endpoint.IsLoopback))) {
@@ -197,11 +235,18 @@ public sealed class RoomClient
         phase="connecting";
     }
 
-    void Lost()
+    void Lost(Exception error)
     {
         bool wasPlaying=playing || staging || launched || phase=="loading";
+        // No player names, room credentials, paths or packet contents.
+        string reason=!wasPlaying?"offline":
+            (operation=="inbox" || operation=="outbox" || operation=="start-pipes")?"syncfile":"interrupted";
+        try {
+            File.WriteAllText("room_error.txt",DateTime.UtcNow.ToString("s")+" "+phase+" "+operation+
+                " "+error.GetType().Name+" "+error.HResult.ToString("X8")+" lastRxMs="+(Now-lastReply),Utf8);
+        } catch(IOException) { } catch(UnauthorizedAccessException) { }
         Disconnect();
-        if(role=="-" || role=="list" || wasPlaying || ++retries>3) {Finish("offline");return;}
+        if(role=="-" || role=="list" || wasPlaying || ++retries>3) {Finish(reason);return;}
         phase="retry"; retryAt=Now+retries*2000;
         if(role=="host") code="-";
         Notify("retry");
@@ -312,7 +357,9 @@ public sealed class RoomClient
                        !Regex.IsMatch(row,@"^(WORLD|TOWN2|CAMP2|P|H|T|ACK|COAT|OWN|BEGIN2|ROW2|END2|EDIT2|REQUEST2)\t"))
                         throw new IOException();
                 }
-                WritePipe(Inbox,f[2]+"\n",true);
+                operation="inbox";
+                if(pendingInbox.Length+f[2].Length+1>2097152) throw new IOException();
+                pendingInbox.Append(f[2]).Append('\n');
             }
             break;
         case "PONG":
@@ -321,14 +368,44 @@ public sealed class RoomClient
             break;
         case "PEERPING": peerPing=f[1];break;
         case "LEFT": EndPlay(); phase=launched?"solo":"room"; Notify(f[1]);break;
-        case "END": Finish(f[1]);break;
+        case "END": Finish(f[1]=="offline" && playing?"interrupted":f[1]);break;
         default: throw new IOException();
         }
     }
 
+    // Retry only opening a busy file. Never retry a partial write or socket
+    // send. The next pump can still exchange heartbeats and movement.
+    FileStream OpenPipe(bool inbound,ref long blocked)
+    {
+        operation=inbound?"inbox":"outbox";
+        try {
+            var file=inbound?new FileStream(Inbox,FileMode.Append,FileAccess.Write,FileShare.Read)
+                            :new FileStream(Outbox,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+            blocked=0;
+            return file;
+        } catch(IOException e) {
+            if(!Busy(e)) throw;
+            if(blocked==0) blocked=Now;
+            if(Now-blocked>=10000) throw;
+            return null;
+        }
+    }
+
+    void PumpIn()
+    {
+        if(pendingInbox.Length==0) return;
+        using(var file=OpenPipe(true,ref inboxBlocked)) {
+            if(file==null) return;
+            byte[] bytes=Utf8.GetBytes(pendingInbox.ToString());
+            file.Write(bytes,0,bytes.Length);
+        }
+        pendingInbox.Clear();
+    }
+
     void PumpOut()
     {
-        using(var file=new FileStream(Outbox,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)) {
+        using(var file=OpenPipe(false,ref outboxBlocked)) {
+            if(file==null) return;
             if(file.Length<offset) throw new IOException();
             if(file.Length==offset) return;
             file.Position=offset;
@@ -352,31 +429,48 @@ public sealed class RoomClient
     {
         if(phase=="retry" && Now>=retryAt) Connect();
         if(socket==null) return;
-        if(Now-lastReply>16000) throw new IOException("timeout");
         if(connecting!=null) {
-            if(!connecting.IsCompleted) return;
+            operation="connect";
+            if(!connecting.IsCompleted) {
+                if(Now-lastReply>16000) throw new TimeoutException();
+                return;
+            }
             connecting.GetAwaiter().GetResult(); connecting=null;
+            lastReply=Now;
             if(role=="list") Send("LIST\t3");
             else Send("OPEN\t3\t"+role+"\t"+name+"\t"+code+"\t"+(role=="host"?world:"-"));
             nextPing=0;
         }
         for(int i=0;i<16 && socket!=null;i++) {
+            operation="receive";
             if(receiving==null)
                 receiving=socket.ReceiveAsync(new ArraySegment<byte>(buffer,used,buffer.Length-used),CancellationToken.None);
             if(!receiving.IsCompleted) break;
             var r=receiving.GetAwaiter().GetResult(); receiving=null;
-            if(r.MessageType!=WebSocketMessageType.Text) throw new IOException();
+            if(r.MessageType!=WebSocketMessageType.Text) {
+                operation="close-"+(int)r.CloseStatus.GetValueOrDefault();
+                throw new IOException();
+            }
             used+=r.Count;
-            if(r.EndOfMessage) {string text=Utf8.GetString(buffer,0,used);used=0;Message(text);}
+            if(r.EndOfMessage) {
+                operation="protocol";
+                string text=Utf8.GetString(buffer,0,used);
+                used=0;
+                Message(text);
+                lastReply=Now;
+            }
             else if(used==buffer.Length) throw new IOException();
         }
         if(socket==null) return;
+        // Drain already completed receives before judging a stalled tick.
+        // Peer traffic proves the connection is alive even if PONG is delayed.
+        if(Now-lastReply>16000) {operation="heartbeat";throw new TimeoutException();}
         if(role=="list") return;
         if(Now>=nextPing) {
             Send("PING\t"+Now+"\t"+(ping=="-"?"0":ping)); nextPing=Now+3000;
         }
         AdvanceLoad();
-        if(playing) PumpOut();
+        if(playing && StartPipes()) {PumpIn();PumpOut();}
     }
 
     // READY opens the relay only. Never wait for the host's decoration
@@ -435,11 +529,10 @@ public sealed class RoomClient
                     loaded=world!="-" && live==instance+"\tplay\t"+world;
                     opened=loaded || (world!="-" && live==instance+"\topened\t"+world);
                 }
+                operation="command";
                 try {HandleCommand();Pump();}
-                catch(Exception e) {
-                    File.WriteAllText("room_error.txt",DateTime.UtcNow.ToString("s")+" "+e.GetType().Name,Utf8);
-                    Lost();
-                }
+                catch(Exception e) {Lost(e);}
+                if(cleanup && Now>=cleanupAt) CleanPipes();
                 Publish();
                 Thread.Sleep(socket==null?100:25);
             }

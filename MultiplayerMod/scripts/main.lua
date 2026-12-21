@@ -1,4 +1,4 @@
--- LUTTNet v1.4.5 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.6 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -2993,6 +2993,21 @@ function travel.tick()
 end
 
 local function handle(line)
+    if line:sub(1,2)=="P\t" then
+        if not connected or travel.map=="-" or travel.map~=travel.peer then return end
+        local x,y,z,yaw,rest=line:match("^P\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)(.*)$")
+        x,y,z,yaw=tonumber(x),tonumber(y),tonumber(z),tonumber(yaw)
+        if not (x and y and z and yaw) or math.max(math.abs(x),math.abs(y),math.abs(z),math.abs(yaw))>=1e8 then return end
+        target={x=x,y=y,z=z,yaw=yaw,t=os.clock()}
+        local vx,vy,vz=rest:match("^\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)")
+        vx,vy,vz=tonumber(vx),tonumber(vy),tonumber(vz)
+        if vx and vy and vz and math.max(math.abs(vx),math.abs(vy),math.abs(vz))<1e5 then
+            target.vx,target.vy,target.vz=vx,vy,vz
+            local air=rest:match("^\t[^\t]+\t[^\t]+\t[^\t]+\t([01])$")
+            if air then target.air=air=="1" end
+        end
+        return
+    end
     local f = {}
     for part in (line .. "\t"):gmatch("(.-)\t") do f[#f + 1] = part end
     local kind = table.remove(f, 1)
@@ -3110,20 +3125,10 @@ local function read_inbox()
     inOffset = inOffset + cut
     for line in data:sub(1, cut):gmatch("([^\n]*)\n") do
         line = line:gsub("\r$", "")
-        if line:sub(1, 2) == "P\t" then
-            local x, y, z, yaw, rest = line:match("^P\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)(.*)$")
-            if tonumber(x) and tonumber(y) and tonumber(z) and tonumber(yaw)
-                and math.max(math.abs(x),math.abs(y),math.abs(z),math.abs(yaw))<1e8
-                and connected and travel.map~="-" and travel.map==travel.peer then
-                target = { x = tonumber(x), y = tonumber(y), z = tonumber(z), yaw = tonumber(yaw), t = os.clock() }
-                local vx, vy, vz = (rest or ""):match("^\t(%-?[%d%.]+)\t(%-?[%d%.]+)\t(%-?[%d%.]+)")
-                if tonumber(vx) and tonumber(vy) and tonumber(vz) and
-                    math.max(math.abs(vx),math.abs(vy),math.abs(vz))<1e5 then
-                    target.vx,target.vy,target.vz=tonumber(vx),tonumber(vy),tonumber(vz)
-                    local air=rest:match("^\t[^\t]+\t[^\t]+\t[^\t]+\t([01])$")
-                    if air then target.air=air=="1" end
-                end
-            end
+        -- A WORLD and its first pose can arrive together. Keep the wire
+        -- order across map/session boundaries, coalescing only adjacent poses.
+        if line:sub(1,2)=="P\t" and #queue>0 and queue[#queue]:sub(1,2)=="P\t" then
+            queue[#queue]=line
         elseif line ~= "" then
             queue[#queue + 1] = line
         end
@@ -3284,6 +3289,8 @@ on_tick = function()
             if not line then break end
             local ok2, err2 = pcall(handle, line)
             if not ok2 then log("handle error: %s | %s", tostring(err2), line:sub(1, 80)) end
+            -- HELLO resets travel.map. Let travel.tick resolve it first.
+            if line:sub(1,6)=="HELLO\t" then break end
         end
         -- Poll the room and drain packets throughout the intro. Defer the
         -- initial decoration scan and per-frame avatar work until it ends.
@@ -3424,4 +3431,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.5")
+log("loaded v1.4.6")
