@@ -94,13 +94,18 @@ async def exercise(root, relay, url):
         h.live("play\t" + world)
         await asyncio.gather(h.wait("playing"), g.wait("playing"))
         for src, dst in ((h, g), (g, h)):
-            src.write("luttnet_out.txt", "WORLD\tTutHome\nP\t1\t2\t3\t4\n")
+            packets = ["WORLD\tTutHome", "P\t1\t2\t3\t4", "WORLD\tMidtown",
+                       "CAMP2\tpresence\tMidtown\taway", "CAMP2\tpresence\tMidtown\tback",
+                       "CAMP2\thello\tMidtown\t1", "T\t1\t1.000"]
+            if src is h:
+                packets.append("CAMP2\tburst\tMidtown\t1:2:3:4,10,20,30,0,0,0,1")
+            src.write("luttnet_out.txt", "\n".join(packets) + "\n")
             for _ in range(80):
                 rows = read(dst.dir / "luttnet_in.txt").splitlines()
-                if len(rows) == 3:
+                if len(rows) == len(packets) + 1:
                     break
                 await asyncio.sleep(.05)
-            assert rows[0].startswith("HELLO\t") and rows[1:] == ["WORLD\tTutHome", "P\t1\t2\t3\t4"]
+            assert rows[0].startswith("HELLO\t") and rows[1:] == packets, rows
         print("PASS fresh world, empty save folder, guest first and two-way transport")
         g.stop()
         await h.wait("solo")

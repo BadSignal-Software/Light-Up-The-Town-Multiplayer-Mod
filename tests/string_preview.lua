@@ -40,4 +40,22 @@ assert(#placed==2 and placed[2][17]==a and placed[2][13]==17202)
 queue(cable("3:4:5:6",root,40,"approx"),false)
 now=4.1; step(1)
 assert(#placed==3)
+-- A real release may wait for a visible bulb. A correction during flight
+-- keeps the original deadline. Joins and previews do not launch anything.
+local flights=0
+env.throws={launch=function() flights=flights+1;return .18 end}
+env.is_neon=function() return false end
+local g="4:5:6:7"
+now=5
+queue(cable(g,root,140,"throw"),false,true)
+now=5.1
+queue(cable(g,root,140,"throw"),false,true)
+step(1)
+assert(flights==1 and #placed==3)
+now=5.19
+step(1)
+assert(#placed==4 and placed[4][1]==g and not placed[4][21])
+queue(cable("5:6:7:8",root,140,"throw"),true)
+step(1)
+assert(flights==1 and #placed==5)
 print("String preview coalescing and fallback passed")

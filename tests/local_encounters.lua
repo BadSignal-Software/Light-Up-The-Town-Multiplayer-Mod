@@ -157,8 +157,18 @@ assert(spawned==0)
 g.receive(msg,false,key,key,1)
 g.tick(1,key,false,false)
 assert(spawned==1 and actors[1].blocks==false and actors[1].scale==0.6)
+-- The real full-cheer log had nil Pitch (format argument 6). A settling
+-- pickup stays visible after physics switches off, even beside a stale actor.
+function part:K2_GetComponentRotation() return {Yaw=30} end
+coin.UsePhysics=false
+function FindAllOf()
+    return {{UsePhysics=true,CoinGUID="9:9:9:9",StaticMesh={}},coin}
+end
 part.x=212
-g.receive(sample(1.1),false,key,key,1.1)
+local settled=sample(1.1)
+assert(settled[3]:find(",0.0,30.0,0.0,0.600",1,true))
+g.receive(settled,false,key,key,1.1)
+coin.UsePhysics=true
 g.tick(1.1,key,false,false)
 assert(actors[1].p.X==212 and spawned==1)
 picked[coin.CoinGUID]=true

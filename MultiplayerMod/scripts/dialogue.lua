@@ -18,8 +18,9 @@ return function(api)
     -- Suburb01's Nora tutorial is a local overlap conversation. Its lines
     -- can start before CharacterInteracted, including Bean's reply.
     local function introduction(key,id)
-        if key~="Suburb01" then return false end
         id=id:lower()
+        if key=="Midtown" then return id:match("^emilemeet_") or id=="emile_interact_ringbell" end
+        if key~="Suburb01" then return false end
         return id=="nora_interact_heybean" or id=="nora_interact_iwouldlovethat" or id=="bean_interact_dadmakinglights"
     end
     local function distance(a,b) return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2 end
@@ -112,6 +113,10 @@ return function(api)
         local name=unwrap(id):ToString()
         if not line(name) then return end
         if introduction(state.key,name) then
+            if state.key=="Midtown" then
+                state.talk,state.first=nil,nil
+                return
+            end
             if speaker=="Character_Nora_C" and name:lower()=="nora_interact_iwouldlovethat" then
                 state.noraEnd=now
             end
@@ -156,7 +161,7 @@ return function(api)
     -- Input callbacks only record intent. Normal interaction has first refusal.
     local function pressed()
         local now=os.clock()
-        if state.key and (not state.host or state.key=="TutHome") and now-state.lastPress>0.45 then
+        if state.key and now-state.lastPress>0.45 then
             state.press,state.lastPress=now,now
         end
     end
@@ -192,24 +197,53 @@ return function(api)
         if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
         return match
     end
-    local function hostPress(at)
+    -- These are DT_Lines row names. Never use a network string as a sound
+    -- path, and never start a conversation or take control of either pawn.
+    local greetings={"greeting_bean_hello","greeting_bean_hi1"}
+    local function greet(now,pawn,proxy,received)
+        if not api.valid(proxy) or proxy.bHidden or pawn.CanMove==false or pawn["Cinematic Mode"]==true
+            or (api.busy and api.busy(now)) or now<(state.privateUntil or 0)
+            or now<(state.greetAfter or 0) or now-state.lastInteraction<0.9 then return end
+        if not received and (api.valid(pawn.SelectedInteractable) or api.valid(pawn.ClosestInteractable)) then return end
+        if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
+        if distance(pawn:K2_GetActorLocation(),proxy:K2_GetActorLocation())>250^2 then return end
+        local own,other=pawn.DialogueComponent,proxy.DialogueComponent
+        if not api.valid(own) or not api.valid(other) or own.InConversation or own.IsSpeaking
+            or other.InConversation or other.IsSpeaking then return end
+        local n=received or (state.greeting or 0)+1
+        local source=received and other or own
+        state.playing=true
+        local ok,err=pcall(function() source:PlayDialogueFromID(FName(greetings[(n-1)%2+1])) end)
+        state.playing=false
+        if not ok then api.log("Bean greeting: %s",tostring(err));return end
+        state.greetAfter=now+1.5
+        if not received then
+            state.greeting=n
+            api.send("CAMP2\thello\t"..state.key.."\t"..n)
+        end
+    end
+    local function deferredPress(at)
         local session=state
+        local key,host=state.key,state.host
+        if not api.defer then return end
         -- Chuck may start a cinematic synchronously. Leave ReceiveTick and
         -- recheck the live pawn, role and native hook before dispatch.
         api.defer(function()
-            if state~=session or state.lastPress~=at or not state.host or state.key~="TutHome" then return end
+            if state~=session or state.lastPress~=at or state.key~=key or state.host~=host then return end
             local now=os.clock()
             if now-at>0.5 or now-state.lastInteraction<0.9 then return end
             local ok,err=pcall(function()
-                local player=api.actors()
+                local player,proxy=api.actors()
                 if not api.valid(player) or player:GetAddress()~=state.pawn then return end
                 local voice=nearbyChuck(now,player)
                 if voice then
                     state.lastInteraction=now
                     voice:CharacterInteracted(player)
+                else
+                    greet(now,player,proxy)
                 end
             end)
-            if not ok then api.log("Chuck interaction: %s",tostring(err)) end
+            if not ok then api.log("Bean interaction: %s",tostring(err)) end
         end)
     end
     local function assist(now,pawn)
@@ -225,7 +259,7 @@ return function(api)
         if not at or now-at<0.12 then return end
         state.press=nil
         if now-at>0.5 or now-state.lastInteraction<0.9 or pawn["Cinematic Mode"]==true then return end
-        if state.host then return hostPress(at) end
+        if state.host then return deferredPress(at) end
         local playerVoice=pawn.DialogueComponent
         if api.valid(playerVoice) and playerVoice.InConversation then return end
         if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
@@ -258,7 +292,8 @@ return function(api)
                 end
             end
         end
-        if not api.valid(trigger) or class(trigger)~="BP_CharacterInteractionTrigger_C" or
+        if not api.valid(trigger) then return deferredPress(at) end
+        if class(trigger)~="BP_CharacterInteractionTrigger_C" or
             trigger.InteractionEnabled~=true then return end
         local actor=nora or trigger:GetAttachParentActor()
         if not api.valid(actor) or not npc(class(actor)) or blocked(class(actor)) then return end
@@ -270,6 +305,16 @@ return function(api)
         voice:CharacterInteracted(pawn)
     end
     function D.receive(f,key,peer,now)
+        if f[1]=="hello" then
+            local n=tonumber(f[3])
+            if key=="-" or key~=peer or key~=f[2] or #f~=3 or not n or n%1~=0 or n>2147483647
+                or n<=(state.heard or 0) or #state.inbox>=8 then return end
+            state.heard=n
+            if now>=(state.greetAfter or 0) then
+                state.inbox[#state.inbox+1]={key=key,hello=n,at=now}
+            end
+            return
+        end
         if key=="-" or key~=peer or f[2]~=key or #f~=9 or not npc(f[4]) or
             (f[5]~="Bean" and f[5]~=f[4]) or not line(f[9]) then return end
         if introduction(key,f[9]) then return end
@@ -287,6 +332,7 @@ return function(api)
     local function play(event,now,pawn,puppet)
         if event.key~=state.key or now-event.at>1 or
             (state.host and event.name=="Character_Chuck_C") then return end
+        if event.hello then return greet(now,pawn,puppet,event.hello) end
         -- Don't play an old Done prompt over an ending already underway.
         if event.name=="Character_Chuck_C" and (state.ending["02_HTEnd_Bean_Full"]
             or state.ending["02_HTEnd_Chuck_Full"]) then return end

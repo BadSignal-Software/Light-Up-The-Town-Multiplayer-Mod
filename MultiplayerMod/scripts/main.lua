@@ -1,4 +1,4 @@
--- LUTTNet v0.0.40 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.0 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -989,7 +989,11 @@ local function apply_upsert(f, repair)
     return true
 end
 
+local throws = { names={"Player_Throw_01_Montage", "Player_Throw_var2_v01_Montage",
+                        "Player_Throw_var3_v01_Montage"} }
+
 local function forgetDecoration(g)
+    if throws.flight and throws.flight.id==g then throws.land() end
     cancel_local_read(g)
     if propWatch.missing then propWatch.missing[g]=nil end
     checks[g], adjQueue[g], postPlan[g], pending[g] = nil, nil, nil, nil
@@ -1043,11 +1047,17 @@ local function queue_upsert(f, initial, live, parentOnMap)
         f[18]:find("/Cables/StringLights/", 1, true) and anchored(f[20], f)
         and (not cache[g] or curve_upgrade(cache[g], f))
     if f[21] == "throw" then f[21] = nil end
-    -- A completed release carries both fixed anchors. There is no need to
-    -- hold that edit for another packet. Keep coalescing unfinished curves.
+    -- A live release can already supply the landing point. A newer curve
+    -- for the same throw must neither skip nor restart the flight.
     local delay = isCable and 0.7 or 0
-    if thrown then
+    if old and old.thrown and isCable and anchored(f[20],f) then
+        delay,thrown=math.max(0,old.due-now),true
+    elseif thrown then
         delay=0
+        if live and not initial and not is_neon(f) then
+            local ok,duration=pcall(throws.launch,f,now)
+            if ok and duration then delay=duration end
+        end
     elseif isCable and f[21]=="approx" and f[18] and f[18]:find("/Cables/StringLights/",1,true) then
         delay=live and 0.35 or 1.8
     elseif live and isCable and anchored(f[20],f) then
@@ -1534,14 +1544,13 @@ end
 
 -- Observe the local character, never the puppet. Only these built-in montages
 -- can be requested by a peer. Do not call Throw2 (it would place another item).
-local throws = { names={"Player_Throw_01_Montage", "Player_Throw_var2_v01_Montage",
-                        "Player_Throw_var3_v01_Montage"} }
 local function throw_path(i)
     local name = throws.names[i]
     return "/Game/Blueprints/Player/Animation/Throw/" .. name .. "." .. name
 end
 
 local function reset_throws()
+    if throws.flight then throws.land() end
     throws.index, throws.pos, throws.last, throws.pending = nil, nil, nil, nil
     throws.sent, throws.waiting, throws.kick = nil, nil, nil
     throws.queue={}
@@ -1726,6 +1735,7 @@ local heldBadMesh  = {}     -- mesh paths that could not be shown; never retried
 local puppetBornAt = 0      -- when the current puppet was spawned (the item is attached a moment later)
 
 local function destroy_held_visual()
+    throws.flight,throws.grip=nil,nil
     if isvalid(gripBulb) then pcall(function() gripBulb:K2_DestroyActor() end) end
     gripBulb=nil
     if heldVisual ~= nil then
@@ -1778,7 +1788,8 @@ local function set_held_wanted(f)
         heldDirty = true
         vlog("<- H %s", key)
     elseif heldWanted and not heldDirty and not heldBadMesh[heldWanted.mesh] then
-        if not isvalid(heldVisual) then
+        if not isvalid(heldVisual) or (heldWanted.mesh==heldLights and
+            not (heldWanted.palette or ""):match("^neon") and not isvalid(gripBulb)) then
             heldDirty = true
         else
             if isvalid(puppet) and puppet.bHidden then return end
@@ -1847,6 +1858,11 @@ local function build_held_visual()
     if not ready then destroy_held_visual(); log("held: mesh setup failed"); return end
     if w.mesh == heldLights then step("show:bulbs", function() show_palette(comp, w.palette) end) end
 
+    -- The cable tool owns both hands. Its origin can be closer to the
+    -- throwing hand than the hand holding the loop.
+    local pair=w.mesh==heldLights and not (w.palette or ""):match("^neon")
+    if pair then w.attach,w.socket="ObjectLeft","None" end
+
     -- 4) attach to the puppet. The parent must really be a component: handing an actor (or anything else)
     --    to K2_AttachToComponent is a type confusion inside the engine, and that is not catchable from Lua.
     local parent = nil
@@ -1894,7 +1910,21 @@ local function build_held_visual()
     local shown, reason = pcall(revealHeld, a, w.kind)
     -- HeldCableSK is the loose bundle. The leading bulb has its own grip
     -- and must not swing through the hand with the rest of the cable.
-    if w.mesh==heldLights and not (w.palette or ""):match("^neon") then
+    if pair then
+        if onBone then
+            -- Measure once in the neutral pose. Rotate around the upper
+            -- edge of the loop, independent of the wrist's orientation.
+            pcall(function()
+                a:K2_SetActorRotation({Pitch=0,Yaw=0,Roll=0},true)
+                local pos,origin,ext=a:K2_GetActorLocation(),{},{}
+                local px,py,pz=pos.X,pos.Y,pos.Z
+                a:GetActorBounds(false,origin,ext,false)
+                local x,y,z=origin.X-px,origin.Y-py,origin.Z-pz+ext.Z*0.88
+                if ext.Z>1 and x*x+y*y+z*z<=80^2 then
+                    throws.grip={x=x,y=y,z=z,bone=FName(socketName)}
+                end
+            end)
+        end
         local ok,err=pcall(function()
             local bulb=findObj("/Game/Meshes/Decorations/bigbulb.bigbulb")
             local carrier=StaticFindObject("/Script/Engine.StaticMeshActor")
@@ -1906,7 +1936,12 @@ local function build_held_visual()
             c:SetMobility(2)
             c:SetCollisionEnabled(0)
             c:SetStaticMesh(bulb)
-            assert(gripBulb:K2_AttachToComponent(parent,FName(socketName),2,2,1,false)~=false)
+            local right,sock=puppet.ObjectRight,FName("None")
+            if CFG.held_use_hand_bone and isvalid(puppet.Mesh) and puppet.Mesh:DoesSocketExist(FName("RightHand")) then
+                right,sock=puppet.Mesh,FName("RightHand")
+            end
+            assert(isvalid(right) and class_name(right):find("Component",1,true))
+            assert(gripBulb:K2_AttachToComponent(right,sock,2,2,1,false)~=false)
             gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true)
             local extent={}
             pcall(function() gripBulb:GetActorBounds(false,{},extent,false) end)
@@ -1925,6 +1960,46 @@ local function build_held_visual()
     end
     if not shown then log("held: visibility unavailable: %s", tostring(reason)) end
     vlog("held: showing %s on %s%s", short(w.mesh), tostring(w.attach), onBone and (" (hand bone " .. socketName .. ")") or " (hold point)")
+end
+
+-- The leading bulb is a collision-free visual. Only the normal placement
+-- queue creates a decoration, with the sender's final anchors and curve.
+function throws.land()
+    throws.flight=nil
+    if isvalid(gripBulb) then
+        pcall(function() gripBulb:K2_SetActorRelativeLocation({X=4,Y=0,Z=3},false,{},true) end)
+    end
+end
+
+function throws.launch(f,now)
+    if not CFG.sync_animation or not isvalid(gripBulb) or gripBulb.bHidden
+        or not isvalid(puppet) or puppet.bHidden or throws.flight then return end
+    local p=gripBulb:K2_GetActorLocation()
+    local x,y,z=tonumber(f[13]),tonumber(f[14]),tonumber(f[15])
+    if not (x and y and z) then return end
+    local dx,dy,dz=x-p.X,y-p.Y,z-p.Z
+    local d=math.sqrt(dx*dx+dy*dy+dz*dz)
+    if not (d>15 and d<5000) then return end
+    local duration=math.min(0.21,0.09+d/7000)
+    -- The separate T event already has a GUID-based fallback. An edit can
+    -- arrive before it, so never enqueue another arm animation here.
+    throws.flight={id=f[1],start=now,duration=duration,x=p.X,y=p.Y,z=p.Z,
+        dx=dx,dy=dy,dz=dz,height=math.min(75,d*0.11)}
+    return duration
+end
+
+function throws.advance(now,hidden)
+    local b=throws.flight
+    if not b then return end
+    if hidden or not isvalid(gripBulb) then return throws.land() end
+    local t=math.max(0,math.min(1,(now-b.start)/b.duration))
+    if b.landed then return throws.land() end
+    local ok=pcall(function()
+        gripBulb:K2_SetActorLocation({X=b.x+t*b.dx,Y=b.y+t*b.dy,
+            Z=b.z+t*b.dz+4*t*(1-t)*b.height},false,{},true)
+    end)
+    if not ok then return throws.land() end
+    b.landed=t>=1
 end
 
 local function update_held_visual()
@@ -2032,7 +2107,7 @@ end
 -- sender's pose. Clamp after stalls and discard inertia on item changes.
 local function swing_held(now)
     local w=heldWanted
-    if not CFG.jiggle_lights or not w or (w.mesh~=heldLights and not w.mesh:find("/Cable/",1,true))
+    if not w or (w.mesh~=heldLights and not w.mesh:find("/Cable/",1,true))
         or not isvalid(heldVisual) then
         anim.spring=nil
         return
@@ -2040,19 +2115,22 @@ local function swing_held(now)
     local id=heldVisual:GetAddress()
     local s=anim.spring
     if not s or s.id~=id or now-s.t>0.25 then
-        s={id=id,t=now,x=0,v=0,y=0,u=0,speed=0,vz=0}
+        s={id=id,t=now,x=0,v=0,y=0,u=0,speed=0,side=0,vz=0,yaw=anim.yaw or target.yaw}
         anim.spring=s
     end
     local dt=math.min(0.04,now-s.t)
-    if dt<=0 then return end
+    if dt<=0 and not throws.grip then return end
     s.t=now
-    local yaw=math.rad(target.yaw)
+    local angle=anim.yaw or target.yaw
+    local yaw=math.rad(angle)
     local speed=anim.vx*math.cos(yaw)+anim.vy*math.sin(yaw)
+    local side=anim.vy*math.cos(yaw)-anim.vx*math.sin(yaw)
+    local turn=(angle-s.yaw+180)%360-180
     local vz=anim.air and target.vz or 0
     local function clamp(v,n) return math.max(-n,math.min(n,v)) end
-    s.v=s.v+clamp((s.speed-speed)*0.16,70)
-    s.u=s.u+clamp((s.vz-vz)*0.11,65)
-    s.vz,s.speed=vz,speed
+    s.v=s.v+clamp((s.speed-speed)*0.32,135)
+    s.u=s.u+clamp((s.vz-vz)*0.11+(side-s.side)*0.27+turn*4,135)
+    s.vz,s.speed,s.side,s.yaw=vz,speed,side,angle
     if throws.kick and s.kick~=throws.kick and now-throws.kick<0.15 then
         s.kick=throws.kick
         s.v,s.u=s.v-180,s.u+100
@@ -2060,7 +2138,22 @@ local function swing_held(now)
     local stride=math.sin(now*11)*math.min(3,math.abs(speed)*0.008)
     s.v=s.v+((stride-s.x)*160-9*s.v)*dt
     s.u=s.u+(-180*s.y-10*s.u)*dt
-    s.x,s.y=clamp(s.x+s.v*dt,18),clamp(s.y+s.u*dt,15)
+    s.x,s.y=clamp(s.x+s.v*dt,28),clamp(s.y+s.u*dt,26)
+    if not CFG.jiggle_lights then s.x,s.y,s.u,s.v=0,0,0,0 end
+    local g=throws.grip
+    if g then
+        local hand=puppet.Mesh:GetSocketLocation(g.bone)
+        local pitch,roll=math.rad(s.x),math.rad(s.y)
+        local up=g.z*math.cos(roll)-g.y*math.sin(roll)
+        local right=g.z*math.sin(roll)+g.y*math.cos(roll)
+        local front=g.x*math.cos(pitch)-up*math.sin(pitch)
+        local height=g.x*math.sin(pitch)+up*math.cos(pitch)
+        heldVisual:K2_SetActorLocationAndRotation({
+            X=hand.X-front*math.cos(yaw)+right*math.sin(yaw),
+            Y=hand.Y-front*math.sin(yaw)-right*math.cos(yaw),Z=hand.Z-height},
+            {Pitch=s.x,Yaw=angle,Roll=s.y},false,{},true)
+        return
+    end
     if math.abs(s.x)+math.abs(s.y)<0.03 and math.abs(s.v)+math.abs(s.u)<0.25 then
         if s.rest then return end
         s.x,s.y,s.rest=0,0,true
@@ -2101,7 +2194,7 @@ local function set_puppet_velocity(oldX, oldY, newX, newY, teleported)
     end
 end
 
-local function update_puppet()
+local function update_puppet(companion)
     if not CFG.enable_puppet then return end
     if not connected or not target then return end
     if os.clock() - (target.t or 0) > 5 then remove_puppet(); log("peer stopped sending positions - puppet removed"); return end
@@ -2112,7 +2205,8 @@ local function update_puppet()
     if not safeProxy(puppet) then return end
     pcall(function()
         local cur = puppet:K2_GetActorLocation()
-        local dx, dy, dz = target.x - cur.X, target.y - cur.Y, target.z - cur.Z
+        local dest=companion or target
+        local dx, dy, dz = dest.x - cur.X, dest.y - cur.Y, dest.z - cur.Z
         local teleport = (dx * dx + dy * dy + dz * dz > 1500 * 1500)
         local now=os.clock()
         local dt=math.max(0,math.min(0.15,now-(anim.poseAt or now-0.033)))
@@ -2127,6 +2221,10 @@ local function update_puppet()
             { Pitch = 0, Yaw = anim.yaw, Roll = 0 }, false, {}, true)
         set_puppet_velocity(cur.X, cur.Y, nx, ny, teleport)
     end)
+    if companion then
+        if heldVisual or gripBulb then destroy_held_visual();heldDirty=true end
+        return
+    end
     update_held_visual()
     play_throw()
     pcall(swing_held,os.clock())
@@ -2213,9 +2311,19 @@ local function describe_held(pawn)
 
     local kind, comp, mesh = nil, nil, nil
 
+    -- A string tool can expose a static leading bulb as its root. Prefer
+    -- the skeletal bundle so both pieces and the palette travel together.
+    local item=class_name(actor)
+    if item=="BP_Item_Cable_StringLight_C" or item=="BP_Item_Cable_StringLightNeon_C" then
+        SKC=SKC or find_class("/Script/Engine.SkeletalMeshComponent")
+        if SKC then
+            comp=step("send:bundle",function() return actor:GetComponentByClass(SKC) end)
+            kind,mesh=step("send:bundle_mesh",function() return mesh_from(comp) end)
+        end
+    end
     -- 1) the root component is the cheapest and safest place to look
     local root = step("send:root", function() return actor:K2_GetRootComponent() end)
-    if isvalid(root) then
+    if not kind and isvalid(root) then
         kind, mesh = step("send:root_mesh", function() return mesh_from(root) end)
         if kind then comp = root end
     end
@@ -2265,10 +2373,20 @@ local function describe_held(pawn)
         return sc.X, sc.Y, sc.Z
     end)
     if sx then d.sx, d.sy, d.sz = sx, sy, sz end
-    if path == heldLights then
-        if class_name(actor)=="BP_Item_Cable_StringLightNeon_C" then
+    -- Between cable segments EquippedItem can be empty and the manager
+    -- returns only the active decoration's end mesh.
+    if (item=="BP_Item_Cable_StringLight_C" or item=="BP_Decoration_Cable_C")
+        and path=="/Game/Meshes/Decorations/bigbulb.bigbulb" then
+        if heldDesc and heldDesc.mesh==heldLights and not (heldDesc.palette or ""):match("^neon") then
+            return heldDesc
+        end
+        d.kind,d.mesh,d.sx,d.sy,d.sz="K",heldLights,1,1,1
+    end
+    if d.mesh == heldLights then
+        if item=="BP_Item_Cable_StringLightNeon_C" then
             d.palette=step("send:neon",function() return neon_layout(comp) end) or "neon"
         else
+            d.attach="ObjectLeft"
             d.palette = step("send:bulbs", function() return read_palette(comp) end)
         end
     end
@@ -2464,6 +2582,10 @@ function travel.character(p)
     return isvalid(p) and class_name(p)=="BP_HolidayCharacter_C"
 end
 travel.dialogue=require("dialogue")({valid=isvalid,send=send,log=log,asset=findObj,defer=ExecuteInGameThread,
+    busy=function(now)
+        return not connected or not travel.ready or travel.map~=travel.peer or travel.scenes.busy(now)
+            or not target or now-target.t>1
+    end,
     canTalkToChuck=function(now,pawn)
         return connected and travel.role=="host" and travel.map=="TutHome" and
             travel.peer==travel.map and travel.scenes.canTalkToChuck(now,pawn)
@@ -2591,7 +2713,7 @@ local function handle(line)
                 end
                 return
             end
-            if town.ready() and f[1]=="voice" then
+            if town.ready() and (f[1]=="voice" or f[1]=="hello") then
                 travel.dialogue.receive(f,travel.map,travel.peer,os.clock())
                 return
             end
@@ -2855,7 +2977,7 @@ on_tick = function()
         local together=travel.map==travel.peer
         -- A pending decoration rebuild or inventory error must not starve a
         -- cinematic callback or leave the guest waiting for movement input.
-        local hideProxy,private=false,false
+        local hideProxy,private,companion=false,false,nil
         if travel.role and town.ready() and (travel.ready or travel.map=="TutHome") then
             local pawn=getPawn()
             local good,why=pcall(travel.dialogue.tick,now,travel.map,town.host(),pawn,puppet,together)
@@ -2871,12 +2993,17 @@ on_tick = function()
                     log("Nora interaction: %s",tostring(value))
                 end
             end
-            local success,hide=pcall(travel.scenes.tick,now,travel.map,town.host(),pawn,target,together,private)
+            local success,hide,personal=pcall(travel.scenes.tick,now,travel.map,town.host(),pawn,target,together,private)
             -- Nora owns an interactive HUD transition, not a passive film.
             pcall(travel.scenes.presentation,now,not town.host() and not private,false,pawn,false)
+            if success then private=personal end
+            if success and together and not hide then
+                local ok,offset=pcall(travel.scenes.companion,now,town.host(),pawn,target)
+                if ok then companion=offset end
+            end
             if success and hide then
                 hideProxy=true
-                if travel.map=="Suburb01" then
+                if travel.map=="Suburb01" or travel.map=="Midtown" then
                     -- Keep the native dialogue component alive through Wwise's
                     -- end-of-event callback. Never respawn a Bean in the shot.
                     if safeProxy(puppet) and not puppet.bHidden then
@@ -2928,11 +3055,12 @@ on_tick = function()
         end
         flush_dirty()
         if town.ready() and CFG.enable_decorations then town.step(held_guid()) end
+        throws.advance(os.clock(),hideProxy or not together)
         process_pending(1)
         verify_placements()
         apply_adjustments()
         if hideProxy or not together then return end
-        update_puppet()
+        update_puppet(companion)
         if os.clock() - puppetBornAt >= 1 then coats.tick(now,getPawn(),puppet,heldVisual) end
         if isvalid(gripBulb) and isvalid(puppet) and gripBulb.bHidden~=puppet.bHidden then
             gripBulb:SetActorHiddenInGame(puppet.bHidden)
@@ -2973,4 +3101,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v0.0.40")
+log("loaded v1.4.0")
