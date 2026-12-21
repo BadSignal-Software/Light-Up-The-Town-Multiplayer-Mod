@@ -239,8 +239,9 @@ return function(R,log)
         return size(c,frame,width,64),{id=path(bg),caption=title~="@bin" and path(bg:GetContent()) or nil,title=title,base=hex}
     end
     local function label(k,value)
+        if not labels[k] or values[k]==value then return end
         local w=resolve(labels[k])
-        if w and values[k]~=value then w:SetText(FText(value));values[k]=value end
+        if w then w:SetText(FText(value));values[k]=value end
     end
     local function input(k)
         local w=resolve(labels[k])
@@ -569,8 +570,8 @@ return function(R,log)
         if badge then badge.Slot:SetPosition(p) end
     end
     local loading=false
-    local function render()
-        R.poll()
+    local function render(polled)
+        if not polled then R.poll() end
         if R.loadingSave() then
             if not loading then
                 if R.captureDisplay then R.captureDisplay() end
@@ -669,17 +670,21 @@ return function(R,log)
     end
     -- Serialize key handling with widget polling. Never queue a second
     -- game-thread callback while the previous render is still running.
-    local queuedKey
+    local queuedKey,handlers=nil,{}
     local nextLoadPoll,lastLoadTick,lastFallback=0,-10,-10
     local function menuTick()
         if not loading or os.clock()-lastLoadTick>1 then
             safe(function()
-                local fn=queuedKey
+                local fn=handlers[queuedKey]
                 queuedKey=nil
-                if fn and not loading and menu and resolve(menu) then safe(fn) end
-                if os.clock()>=scanAt or revision<0 and screen then
+                -- A join, disconnect or load can invalidate a displayed
+                -- action between the mouse event and the next menu tick.
+                local polled=fn and screen and not loading and R.phase~="idle"
+                if polled then R.poll() end
+                if fn and not loading and not R.loadingSave() and menu and resolve(menu) then safe(fn) end
+                if polled or os.clock()>=scanAt or revision<0 and screen then
                     scanAt=os.clock()+0.4
-                    render()
+                    render(polled)
                 end
                 if loading then return end
                 if screen and R.onTitle then
@@ -692,7 +697,9 @@ return function(R,log)
         pauseIndex=nil
         pending=false
     end
-    LoopAsync(100,function()
+    -- UE4SS 4 can keep one timer on the game thread for its lifetime.
+    -- Older builds need the bounded worker-to-game-thread handoff.
+    local function tick(direct)
         if pending then return false end
         if loading then
             local now=os.clock()
@@ -700,11 +707,16 @@ return function(R,log)
             lastFallback=now
         end
         pending=true
-        if not pcall(ExecuteInGameThread,menuTick) then pending=false end
+        if direct then menuTick()
+        elseif not pcall(ExecuteInGameThread,menuTick) then pending=false end
         return false
-    end)
+    end
+    local native=type(LoopInGameThreadWithDelay)=="function" and
+        pcall(LoopInGameThreadWithDelay,100,function() return tick(true) end)
+    if not native then LoopAsync(100,function() return tick(false) end) end
     local function key(k,fn)
-        RegisterKeyBind(k,function() if not loading then queuedKey=fn end end)
+        handlers[k]=fn
+        RegisterKeyBind(k,function() if not loading then queuedKey=k end end)
     end
     key(Key.LEFT_MOUSE_BUTTON or 1,function()
         if os.clock()-clicked<0.16 then return end

@@ -142,7 +142,13 @@ StaticConstructObject=widget
 FText=function(s) return s end
 Key={}
 os.clock=function() return clock end
-LoopAsync=function(_,f) loop=f end
+local nativeTimer=arg and arg[2]=="native"
+if nativeTimer then
+    LoopAsync=function() error("unexpected background menu poll") end
+    LoopInGameThreadWithDelay=function(ms,f) assert(ms==100);loop=f;return 1 end
+else
+    LoopAsync=function(_,f) loop=f end
+end
 ExecuteInGameThread=function(f) f() end
 RegisterKeyBind=function(k,f) keys[k]=f end
 local saves=0
@@ -247,6 +253,21 @@ files[dir.."room.command"]=nil
 files[dir.."room.status"]=files[dir.."room.status"]:gsub("private","public")
 step()
 assert(r.visibility=="public")
+-- Hold a two-player public lobby open while ping and input change.
+local joined=files[dir.."room.status"]
+local liveCount=n
+for i=1,600 do
+    files[dir.."room.status"]=joined:gsub("\t7\t%-\t","\t"..(i%80).."\t-\t")
+    clock=clock+0.1
+    loop()
+end
+assert(n==liveCount and not files[dir.."room.command"],"idle lobby rebuilt controls or sent a command")
+-- A click on the old Start button must not apply to a replacement guest.
+files[dir.."room.status"]=joined:gsub("abcd","bcde"):gsub("Otter","Fox")
+step("Start game")
+assert(not files[dir.."room.command"] and r.peer=="Fox","stale lobby click reached the helper")
+files[dir.."room.status"]=joined
+step()
 step("Public room     Make private")
 assert(files[dir.."room.command"]==new.."\tprivate\tabcd\n")
 files[dir.."room.command"]=nil
@@ -289,12 +310,12 @@ end
 assert(queued==0 and n==count)
 clock=clock+2
 loop()
-assert(queued==1,"stopped ticks must not stall the helper")
+assert(queued==(nativeTimer and 0 or 1),"stopped ticks must not stall the helper")
 files[dir.."room.status"]=new.."\tready\thost\t123456\tBean 2\tOtter\t7\t-\t5\tready\tabcd\tprivate\t"..world.."\tnew"
 loadingTick(clock)
 assert(r.phase=="ready")
 loop()
-assert(queued==2,"menu timer should resume")
+assert(queued==(nativeTimer and 0 or 2),"menu timer should resume")
 local opening=assert(files[root.."room.request"])
 files[dir.."room.command"]=nil -- the mock helper consumed Copy
 local saveEvent="BndEvt__Widget_Pause_button_continue_1_K2Node_ComponentBoundEvent_1_CommonButtonBaseClicked__DelegateSignature"

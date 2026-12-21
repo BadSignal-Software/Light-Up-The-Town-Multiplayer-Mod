@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.2-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.3-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,14 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.2
+## What's in LUTTNet 1.4.3
 
-Use **LUTTNet 1.4.2** and **Mod Manager 1.1.2** on both PCs. This update uses the existing room relay.
+For this test, use **LUTTNet 1.4.3**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. The relay stays the same.
+
+- **Lobby stability** is the focus of this patch. All three mods use a repeating game-thread timer where UE4SS supports it. Older builds keep the existing queue limit. The room panel checks for guest changes before acting on a click.
+- **Testing needed** on two PCs. Leave a public lobby open with both players connected for several minutes. Have the guest leave and rejoin while the host closes and reopens the panel. Start a game and check that both players load. The original crash hasn't been reproduced in a live session.
+
+### Earlier changes
 
 - **Bellflower Hardware** in Midtown opens separately for each player. The other Bean disappears during the introduction. Your friend can keep playing and enter the shop later.
 - **Yellowwood Drive** puts the two Beans side by side on the slope, with a short stagger in their steps. This only changes how the walk looks during the scene.
@@ -47,7 +52,7 @@ The injector is used to install mods and the dependencies, it may show a red war
 **Multiplayer is ready to use after installation.** The mod is already configured to connect to our relay at `wss://luttnet.duckdns.org:8443/rooms` when you host or join. Both players should use the same mod version. You don't need a Raspberry Pi, port forwarding or any server setup.
 
 1. Install the game mod through the usual injector with UE4SS and the Mod Manager enabled. For a manual update, close the game and copy the **contents** of `MultiplayerMod` into `LightUpTheTown/Binaries/Win64/ue4ss/Mods/LUTTNet`. Check that `Rooms.cmd`, `RoomClient.cs`, `room_url.txt` and the whole `scripts` directory are present. Windows PowerShell 5.1 starts the .NET helper in the background when you host or join.
-2. Install [Save Manager 1.4](https://github.com/BadSignal-Software/Light-Up-The-Town-Save-Manager) on both PCs. Close the game and back up the entire `%LOCALAPPDATA%\LightUpTheTown\Saved\SaveGames` directory before the first beta test.
+2. Install [Save Manager 1.4.1](https://github.com/BadSignal-Software/Light-Up-The-Town-Save-Manager) on both PCs. Close the game and back up the entire `%LOCALAPPDATA%\LightUpTheTown\Saved\SaveGames` directory before the first beta test.
 3. On the main menu choose **Multiplayer → Host game → Lobby settings → Choose save → Create room**. Choose private to share a six-digit code, or public to list your Steam display name and room code. Guests enter public lobbies automatically. Private rooms require host approval. Review the roster and kick or ban unwanted guests before selecting **Start game**. Choose **Start without guest** to play alone, then use the pause panel to start with a late arrival. The Windows helper reads the active Steam account’s cached display name. Display names may be stale, duplicated or spoofed. Only start gameplay with trusted players.
 4. Choose **Join game** and enter all six digits or select a host under **Browse public rooms**. The host's Start game action opens the local multiplayer save on each PC. Three recent worlds appear separately from the solo picker. Older world directories remain under `SaveGames\LUTTSlots\world-…`. Each PC saves locally. Shared gameplay uses the existing host decoration and progression sync. Whole save files and unsynced story events are never transferred.
 5. Pause → Multiplayer controls your own nametags and displays ping and the code. Hosts can change visibility, kick, ban a network address for the room, or disband. People on the same network can share a ban. Making a room private removes the listing. Anyone who already knows the code can still request access.
@@ -95,7 +100,7 @@ If you want to keep that traffic off our server, you can [host your own relay on
 - [x] **Cheer Meter Sync:** Sync the Cheer Meter progress bar in the bottom right (tracking decorations/lights placed until the next map unlocks).
 ### Multiplayer release checklist
 
-For **1.4.2**, join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
+For **1.4.3**, join in windowed mode, resume a save and change maps. Check the window after the other Bean appears. Throw across the street and straight up a wall with each player watching the other. Compare both ends of the wire at rest, in flight and after landing. Switch between warm white, multicolour, neon and both lantern sizes. Open and close pause quickly between throws in Midtown. Record both UE4SS versions and retain both logs if a crash recurs.
 
 The [earlier test report and two-PC checklist](docs/release-testing.md) covers the tutorial and save recovery.
 

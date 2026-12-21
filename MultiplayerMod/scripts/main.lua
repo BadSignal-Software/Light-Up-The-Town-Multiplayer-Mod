@@ -1,4 +1,4 @@
--- LUTTNet v1.4.2 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.3 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -3258,4 +3258,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.2")
+log("loaded v1.4.3")
