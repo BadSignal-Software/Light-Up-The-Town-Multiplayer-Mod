@@ -96,7 +96,8 @@ async def exercise(root, relay, url):
         for src, dst in ((h, g), (g, h)):
             packets = ["WORLD\tTutHome", "P\t1\t2\t3\t4", "WORLD\tMidtown",
                        "CAMP2\tpresence\tMidtown\taway", "CAMP2\tpresence\tMidtown\tback",
-                       "CAMP2\thello\tMidtown\t1", "T\t1\t1.000"]
+                       "CAMP2\thello\tMidtown\t1", "T\t1\t1.000",
+                       "T\t2\t1.250\t-314.1\t155.5\t20.0"]
             if src is h:
                 packets.append("CAMP2\tburst\tMidtown\t1:2:3:4,10,20,30,0,0,0,1")
             src.write("luttnet_out.txt", "\n".join(packets) + "\n")

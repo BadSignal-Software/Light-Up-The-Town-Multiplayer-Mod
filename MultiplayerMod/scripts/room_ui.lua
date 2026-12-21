@@ -24,15 +24,47 @@ return function(R,log)
     local function valid(w)
         return w and w:IsValid()
     end
+    -- A cached pause path can outlive the whole widget tree. Keep a
+    -- frame-local index of live children, never a wrapper between polls.
+    local pauseIndex
     local function path(w)
-        return (w:GetFullName():gsub("^%S+%s+",""))
+        local id=(w:GetFullName():gsub("^%S+%s+",""))
+        if pauseIndex then pauseIndex[id]=w end
+        return id
+    end
+    local function indexPause()
+        pauseIndex={}
+        local all=FindAllOf("Widget_Pause_C") or {}
+        local w=all[#all]
+        if not valid(w) then return end
+        local ok,active=pcall(function() return w:IsActivated() end)
+        if ok and active==false then return end
+        local v=w:GetVisibility()
+        if v~=0 and v~=3 and v~=4 then return end
+        path(w)
+        local function visit(node,depth)
+            if depth>24 or not valid(node) then return end
+            path(node)
+            if node.GetChildrenCount then
+                for i=0,node:GetChildrenCount()-1 do visit(node:GetChildAt(i),depth+1) end
+            elseif valid(node.WidgetTree) then
+                visit(node.WidgetTree.RootWidget,depth+1)
+            end
+        end
+        visit(w.WidgetTree.RootWidget,0)
     end
     local function resolve(p)
         if p then
+            if p:find("Widget_Pause_C",1,true) or
+                (menu and menu:find("Widget_Pause_C",1,true) and p==button) then
+                if not pauseIndex then indexPause() end
+                return pauseIndex[p]
+            end
             local ok,w=pcall(StaticFindObject,p)
             if ok and valid(w) then return w end
         end
     end
+    N.resolve=resolve
     local function remove(p)
         local w=resolve(p)
         if w then w:RemoveFromParent() end
@@ -651,6 +683,7 @@ return function(R,log)
                 safe(nametag)
             end)
         end
+        pauseIndex=nil
         pending=false
     end
     LoopAsync(100,function()

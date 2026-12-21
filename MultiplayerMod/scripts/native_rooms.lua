@@ -144,7 +144,7 @@ return function()
     end
     function N.style(t)
         if not N.font then return end
-        local src=StaticFindObject(N.font)
+        local src=N.resolve(N.font)
         if src and src:IsValid() then
             local f=t.Font
             f.FontObject=src.Font.FontObject
