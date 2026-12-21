@@ -28,7 +28,7 @@ L.update(wire,.1,origin,{X=120,Y=-920,Z=8},true)
 assert(c.CableLength>500 and c.CableLength<520)
 L.update(wire,.8,origin,{X=420,Y=-1270,Z=8},true)
 assert(c.CableLength<70)
-assert(c.CableWidth>=3)
+assert(c.CableWidth>=3.8)
 -- Simulate the game's extended component with a fixed particle count.
 local samples,writes=0,0
 function c:GetCableParticleLocations(out)
@@ -54,8 +54,14 @@ end
 L.update(wire,3.15,origin,endPoint,true,180,false)
 assert(c.points[6].X<origin.X-20 and c.points[6].Z==mid.Z,"old cast pulled the hand lead")
 assert(samples==1 and writes==123)
+for i=1,90 do
+    local hand={X=420-i*5,Y=-1320,Z=8}
+    L.update(wire,3.15+i/60,hand,{X=920,Y=-1320,Z=108},true,0,true,true)
+    assert(c.points[1].X==hand.X and c.points[11].X==920 and c.points[11].Z==108)
+end
+assert(c.points[6].Z < -60 and c.CableLength>960,"pinned cable did not sag")
 function c:SetCableParticleLocations() return false end
-L.update(wire,3.18,origin,endPoint,true,0,false)
+L.update(wire,4.68,origin,endPoint,true,0,false)
 assert(not wire.drive and not actor.hidden)
 local lamp={IsValid=actor.IsValid,SetActorHiddenInGame=actor.SetActorHiddenInGame,
     K2_DestroyActor=actor.K2_DestroyActor,K2_SetActorLocation=function(self,p) self.pos=p end}
@@ -64,7 +70,7 @@ function c:GetCableParticleLocations(out)
     out[1],out[3]=origin,{X=620,Y=-1320,Z=8}
     out[2]={get=function() return {X=520,Y=-1330,Z=-25} end}
 end
-L.update(wire,3.22,origin,{X=620,Y=-1320,Z=8},true,0,true)
+L.update(wire,4.72,origin,{X=620,Y=-1320,Z=8},true,0,true)
 assert(lamp.pos.Y==-1330 and lamp.pos.Z==-25 and not lamp.hidden)
 L.dispose(wire)
 assert(actor.dead and lamp.dead)

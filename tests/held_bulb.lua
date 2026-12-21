@@ -177,6 +177,36 @@ assert(remaining>0 and t.flight.id=="reverse")
 t.advance(8.6)
 assert(bulb.pos.X==420)
 t.advance(8.7,true)
+-- First socket remains anchored through the former 1.25 s timeout and
+-- a long walk. Only the moving hand and the gravity sag should change.
+local pin={id="1:2:3:4",X=700,Y=40,Z=120}
+t.aim={at=9,p=pin}
+t.advance(9)
+env.heldWanted.pin=pin
+t.advance(9.6)
+t.advance(9.7)
+assert(t.pinned==pin and not t.flight and bulb.parent==nil)
+for i=1,600 do
+    local now=9.7+i/30
+    t.advance(now)
+    t.strand.update(t.wire,now,{X=-i,Y=0,Z=50},bulb.pos,true,0,true,true)
+    assert(bulb.pos.X==700 and bulb.pos.Z==120 and t.wire.count>0)
+    assert(t.wire.parts[1].pos.X<(-i+150))
+end
+assert(t.wire.drop>100 and not t.wire.hidden)
+assert(not t.launch({false,[13]=700,[14]=40,[15]=120},30))
+assert(t.pinned and not t.flight,"duplicate cast from the fixed end")
+local nextPin={id="5:6:7:8",X=1050,Y=40,Z=140}
+assert(t.launch({pin.id,[13]=1050,[14]=40,[15]=140},30.1))
+env.heldWanted.pin=nextPin
+t.advance(30.7)
+env.cache[pin.id]={confirmed=true}
+t.advance(30.8)
+assert(t.pinned==nextPin and not t.flight and bulb.parent==nil and bulb.pos.X==1050,
+    "hand-off between adjacent spans flashed an empty lead")
+env.heldWanted.pin=nil
+t.advance(31)
+assert(not t.pinned and bulb.parent==mesh)
 env.heldWanted.palette="neon:ht"
 env.build_held_visual()
 assert(t.grip and env.gripBulb.StaticMeshComponent.mat=="neon" and not t.wire.lamps)
