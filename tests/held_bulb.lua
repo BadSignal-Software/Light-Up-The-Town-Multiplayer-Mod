@@ -22,12 +22,20 @@ assert(load(src:match("function throws%.tool%b().-\nend"),"tool","t",env))()
 assert(load(src:match("function throws%.hold%b().-\nend"),"hold","t",env))()
 function world:SpawnActor(cls)
     local c={SetMobility=noop,SetSimulatePhysics=noop,SetSkeletalMesh=noop,SetVisibility=noop,SetHiddenInGame=noop}
+    c.class=cls:find("CableActor") and "CableComponent" or "StaticMeshComponent"
+    function c:SetAttachEndToComponent(tip,socket)
+        assert(socket=="None")
+        self.tip=tip
+    end
+    function c:GetCableParticleLocations(out) for i=1,9 do out[i]={} end end
+    function c:SetCableParticleLocations(points) self.points=points end
     function c:SetStaticMesh(m) self.mesh=m.path end
     function c:SetMaterial(_,m) self.mat=m end
     function c:SetCollisionEnabled(n) self.collision=n end
     local a={class=cls,StaticMeshComponent=c,SkeletalMeshComponent=c,SetActorHiddenInGame=noop,
         SetActorScale3D=noop,K2_SetActorRelativeLocation=noop,K2_SetActorRelativeRotation=noop}
     function a:IsValid() return not self.dead end
+    function a:K2_GetRootComponent() return c end
     function a:K2_DestroyActor() self.dead=true end
     function a:K2_AttachToComponent(p,bone) self.parent,self.bone=p,bone;return true end
     function a:K2_DetachFromActor(x,y,z)
@@ -39,7 +47,7 @@ function world:SpawnActor(cls)
         extent.X,extent.Y,extent.Z=3,4,25
         origin.X,origin.Y,origin.Z=10,10,10
     end
-    function a:K2_GetActorLocation() return {X=10,Y=10,Z=10} end
+    function a:K2_GetActorLocation() return self.pos or {X=10,Y=10,Z=10} end
     function a:K2_SetActorRotation(r) self.rot=r end
     function a:K2_SetActorLocationAndRotation(p,r) self.pos,self.rot=p,r end
     function a:K2_SetActorLocation(p)
@@ -75,11 +83,17 @@ env.swing_held(.03)
 local loop=actors[1]
 assert(loop.rot.Roll>0 and loop.rot.Pitch<0)
 assert(math.abs(loop.pos.X^2+loop.pos.Y^2+(loop.pos.Z-50)^2-22^2)<0.001,"pivot slid out of hand")
-for _,name in ipairs({"land","launch","advance"}) do
+for _,name in ipairs({"land","launch","advance","render"}) do
     local func=assert(src:match("function throws%."..name.."%b().-\nend"))
     assert(load(func,name,"t",env))()
 end
 local t=env.throws
+local feed=t.handBulb
+assert(feed.parent==mesh and feed.bone=="RightHand" and feed~=env.gripBulb)
+assert(feed.StaticMeshComponent.palette==actors[2].StaticMeshComponent.palette)
+assert(feed.scale.X==actors[2].scale.X and not feed.blocks)
+t.render(0,false)
+assert(not feed.bHidden and actors[2].bHidden and not t.bridge.hidden and t.wire.hidden and t.span.hidden)
 local f={"new",[13]="310",[14]="50",[15]="90"}
 local dt=assert(t.launch(f,0))
 assert(dt>.24 and dt<.55 and not t.launch(f,0),"overlapping duplicate")
@@ -197,11 +211,45 @@ assert(t.wire.drop>100 and not t.wire.hidden)
 assert(not t.launch({false,[13]=700,[14]=40,[15]=120},30))
 assert(t.pinned and not t.flight,"duplicate cast from the fixed end")
 local nextPin={id="5:6:7:8",X=1050,Y=40,Z=140}
-assert(t.launch({pin.id,[13]=1050,[14]=40,[15]=140},30.1))
+assert(not t.launch({false,[13]=10,[14]=10,[15]=950},30.01) and t.pinned==pin)
+local reverse={pin.id,[7]=1050,[8]=40,[9]=140,[13]=700,[14]=40,[15]=120}
+local duration=assert(t.launch(reverse,30.1))
+assert(t.flight.previous==pin and t.flight.x==10 and t.flight.toX==1050)
+local half=30.1+duration/2
+t.advance(half)
+t.render(half,false)
+assert(feed.bone=="RightHand" and not feed.bHidden and not bulb.bHidden)
+assert(not t.bridge.hidden and t.wire.count>0 and t.span.count>0 and #actors==pool)
+-- Reconstruct the actual endpoints from the segmented meshes.
+local function endpoint(wire,first,expected)
+    local a=wire.parts[first and 1 or #wire.parts]
+    local half=(a.scale.Z*100-.55)*(first and -.5 or .5)
+    local h=-math.sin(math.rad(a.rot.Pitch))*half
+    local dx,dy,dz=h*math.cos(math.rad(a.rot.Yaw)),h*math.sin(math.rad(a.rot.Yaw)),half*math.cos(math.rad(a.rot.Pitch))
+    assert(math.abs(a.pos.X+dx-expected.X)+math.abs(a.pos.Y+dy-expected.Y)+math.abs(a.pos.Z+dz-expected.Z)<.001,
+        string.format("endpoint %.1f %.1f %.1f expected %.1f %.1f %.1f",a.pos.X+dx,a.pos.Y+dy,a.pos.Z+dz,expected.X,expected.Y,expected.Z))
+end
+endpoint(t.bridge,true,hand)
+endpoint(t.bridge,false,feed:K2_GetActorLocation())
+endpoint(t.wire,true,feed:K2_GetActorLocation())
+endpoint(t.wire,false,bulb.pos)
+endpoint(t.span,true,pin)
+endpoint(t.span,false,bulb.pos)
 env.heldWanted.pin=nextPin
 t.advance(30.7)
+t.render(30.7,false)
+endpoint(t.span,true,pin)
+endpoint(t.span,false,nextPin)
 env.cache[pin.id]={confirmed=true}
 t.advance(30.8)
+t.render(30.8,false)
+assert(t.span.hidden and not t.wire.hidden and not t.bridge.hidden)
+assert(not t.launch(reverse,30.81) and t.pinned==nextPin)
+feed.pos={X=-40,Y=-80,Z=70}
+t.render(30.9,false)
+endpoint(t.bridge,false,feed.pos)
+endpoint(t.wire,true,feed.pos)
+endpoint(t.wire,false,nextPin)
 assert(t.pinned==nextPin and not t.flight and bulb.parent==nil and bulb.pos.X==1050,
     "hand-off between adjacent spans flashed an empty lead")
 -- Carry on through two more throws when the game has no new hand GUID.
@@ -228,6 +276,35 @@ end
 env.heldWanted.pin=nil
 t.advance(95)
 assert(not t.pinned and bulb.parent==mesh)
+t.render(95,false)
+assert(t.wire.hidden and t.span.hidden and bulb.bHidden and not feed.bHidden and not t.bridge.hidden)
+t.render(95.1,true)
+assert(feed.bHidden and t.bridge.hidden)
+t.render(95.2,false)
+-- New held position before placement, with a vertical wall-to-roof throw.
+pin={id="lead",X=700,Y=40,Z=120}
+env.heldWanted.pin=pin
+t.advance(96)
+assert(t.pinned==pin)
+local roof={id="lead",X=700,Y=40,Z=870}
+t.aim={at=96.1,p=roof}
+t.advance(96.1)
+env.heldWanted.pin=roof
+t.advance(96.8)
+t.advance(96.9)
+t.render(96.9,false)
+assert(not t.span.hidden and t.span.count>0)
+endpoint(t.span,true,pin)
+endpoint(t.span,false,roof)
+assert(t.launch({"roof",[7]=700,[8]=40,[9]=120,[13]=700,[14]=40,[15]=870},97)==0)
+env.cache.roof={confirmed=true}
+t.advance(97.1)
+t.render(97.1,false)
+assert(t.span.hidden and t.pinned==roof and #actors==pool)
+endpoint(t.wire,false,roof)
+assert(not t.launch({"roof",[7]=700,[8]=40,[9]=120,[13]=700,[14]=40,[15]=870},97.2))
+env.heldWanted.pin=nil
+t.advance(97.3)
 env.heldWanted.palette="neon:ht"
 env.build_held_visual()
 assert(t.grip and env.gripBulb.StaticMeshComponent.mat=="neon" and not t.wire.lamps)
@@ -239,6 +316,32 @@ assert(#t.wire.lamps==5 and t.wire.lamps[1].StaticMeshComponent.mesh:find("Lante
 env.heldWanted.style="LanternSmall"
 env.build_held_visual()
 assert(env.gripBulb.StaticMeshComponent.mesh:find("LanternSmall"))
+env.destroy_held_visual()
+-- Check both ends of the native components as well as the mesh fallback.
+env.StaticFindObject=identity
+env.cable_setter_supported=function() return true end
+env.build_held_visual()
+assert(t.bridge.native and t.wire.native and t.span.native)
+local function checkCable(wire,parent,bone,tip)
+    local a=wire.parts[1]
+    assert(a.parent==parent and a.bone==bone and a:K2_GetRootComponent().tip==tip.StaticMeshComponent)
+end
+checkCable(t.bridge,mesh,"LeftHand",t.handBulb)
+checkCable(t.wire,t.handBulb.StaticMeshComponent,"None",env.gripBulb)
+checkCable(t.span,t.anchor.StaticMeshComponent,"None",env.gripBulb)
+env.heldWanted.pin=roof
+t.advance(98)
+assert(t.launch({false,[13]=-350,[14]=600,[15]=50},98.1))
+t.advance(98.3)
+t.render(98.3,false)
+assert(t.anchor.pos.Z==roof.Z and t.anchor.blocks==false and t.span.count>0)
+local leg=t.span.parts[1]:K2_GetRootComponent().points
+assert(leg[1].Z==roof.Z and math.abs(leg[9].X-env.gripBulb.pos.X)<.001)
+assert(math.abs(leg[5].X-(leg[1].X+leg[9].X)/2)<.001,"world span bowed around the coat")
+env.heldWanted.pin=nil
+t.land()
+t.render(98.4,false)
+assert(t.span.hidden and t.wire.hidden and not t.bridge.hidden and not t.handBulb.bHidden)
 env.destroy_held_visual()
 for _,a in ipairs(actors) do assert(a.dead,"orphaned visual") end
 local colors=t.strand.colors({Colors={ForEach=function(_,visit)

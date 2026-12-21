@@ -234,12 +234,13 @@ function L.update(wire,now,hand,bulb,jiggle,yaw,flying,pinned)
     local angle=math.rad(yaw or 0)
     local fx,fy=math.cos(angle),math.sin(angle)
     local forward=lag.X*fx+lag.Y*fy
-    local guard=math.min(27,distance*.55)
+    local guard=wire.worldSpan and 0 or math.min(27,distance*.55)
     local sag=math.min(flying and 45 or 25,distance*.32)
     if pinned then
         -- Gravity acts vertically. A nearly vertical run needs very
         -- little slack even when the lamp is high above the player.
         local drop=math.min(145,math.sqrt(dx*dx+dy*dy)*.16)
+        if reset and wire.worldSpan then wire.drop=drop end
         wire.drop=(wire.drop or sag)+(drop-(wire.drop or sag))*(1-math.exp(-10*dt))
         sag=wire.drop
     else wire.drop=nil end
