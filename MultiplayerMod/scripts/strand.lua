@@ -42,8 +42,8 @@ function L.lead(w)
         local name=w.style=="LanternSmall" and "LanternSmall" or "LanternLarge"
         return lunar..name.."."..name, name=="LanternSmall" and 8 or 12
     end
-    if (w.palette or ""):match("^neon") then return "/Engine/BasicShapes/Sphere.Sphere",2.4 end
-    return L.bulb,9.5
+    if (w.palette or ""):match("^neon") then return "/Engine/BasicShapes/Sphere.Sphere",2.7 end
+    return L.bulb,10.6
 end
 function L.scale(w)
     -- A tool can be very small for a few frames as it fades in or out.
@@ -55,6 +55,9 @@ function L.scale(w)
 end
 function L.dispose(wire)
     if not wire then return end
+    for _,a in ipairs(wire.lamps or {}) do
+        pcall(function() if a:IsValid() then a:K2_DestroyActor() end end)
+    end
     for _,a in ipairs(wire.parts) do
         pcall(function() if a:IsValid() then a:K2_DestroyActor() end end)
     end
@@ -76,7 +79,7 @@ local function tether(world,from,neon,api)
         c:SetMobility(2)
         c:SetCollisionEnabled(0)
         c.bEnableCollision=false
-        c.CableWidth=neon and 3 or 1.9
+        c.CableWidth=neon and 3.8 or 3.1
         c.CableLength=70
         c.bAttachStart=true
         c.bAttachEnd=true
@@ -87,7 +90,7 @@ local function tether(world,from,neon,api)
         c:SetAttachEndToComponent(api.tip,api.none)
         local mat=api.asset(neon and tube or black)
         if api.valid(mat) then c:SetMaterial(0,mat) end
-        return {parts={actor},native=true,length=70}
+        return {parts={actor},native=true,length=70,drive=api.drive}
     end)
     if ok then return wire end
     if actor then L.dispose({parts={actor}}) end
@@ -95,7 +98,9 @@ end
 
 function L.make(world,from,neon,api)
     if not L.point(from) then return nil,"missing hand location" end
-    local cable=tether(world,from,neon,api)
+    -- Prefer a controllable span. On builds without the particle setter,
+    -- use the segmented version if the engine cylinder is packaged.
+    local cable=api.drive~=false and tether(world,from,neon,api)
     if cable then return cable end
     local wire={parts={}}
     local ok,err=pcall(function()
@@ -104,9 +109,9 @@ function L.make(world,from,neon,api)
         if not api.valid(material) then material=api.asset("/Game/Meshes/Decorations/M_CableBase.M_CableBase") end
         local cls=api.carrier
         assert(api.valid(cls) and api.valid(shape) and api.class(shape)=="StaticMesh" and api.valid(material))
-        local width=neon and 0.032 or 0.019
+        local width=neon and 0.038 or 0.031
         wire.width=width
-        for i=1,5 do
+        for i=1,8 do
             local a=world:SpawnActor(cls,from,{Pitch=0,Yaw=0,Roll=0})
             assert(api.valid(a))
             wire.parts[i]=a
@@ -121,63 +126,166 @@ function L.make(world,from,neon,api)
     end)
     if ok then return wire end
     L.dispose(wire)
+    if api.drive==false then
+        local fallback=tether(world,from,neon,api)
+        if fallback then return fallback end
+    end
     return nil,err
+end
+
+-- Reuse the tip mesh and its measured scale. These never register with the
+-- decoration manager. No asset lookup or actor creation on the flight tick.
+function L.dress(wire,world,from,carrier,mesh,scale,tint,lantern)
+    if not wire or not scale or wire.lamps then return end
+    wire.lamps,wire.count,wire.spacing={},0,lantern and 115 or 65
+    local s=scale*(lantern and .8 or .76)
+    for i=1,(lantern and 5 or 9) do
+        local a
+        local ok=pcall(function()
+            a=world:SpawnActor(carrier,from,{Pitch=0,Yaw=0,Roll=0})
+            assert(a and a:IsValid())
+            a:SetActorHiddenInGame(true)
+            a:SetActorEnableCollision(false)
+            local c=a.StaticMeshComponent
+            c:SetMobility(2)
+            c:SetCollisionEnabled(0)
+            assert(c:SetStaticMesh(mesh)~=false)
+            a:SetActorScale3D({X=s,Y=s,Z=s})
+            if tint then tint(c,i) end
+        end)
+        if not ok then
+            if a then L.dispose({parts={a}}) end
+            break
+        end
+        wire.lamps[i]=a
+    end
 end
 
 function L.hide(wire,value)
     if not wire or wire.hidden==value then return end
+    if value then
+        for i=1,wire.count or 0 do
+            local a=wire.lamps[i]
+            if a:IsValid() then a:SetActorHiddenInGame(true) end
+        end
+        wire.count=0
+    end
     for _,a in ipairs(wire.parts) do
         if a:IsValid() then a:SetActorHiddenInGame(value) end
     end
     wire.hidden=value
 end
 
+local function light_span(wire,points,length,flying)
+    if not wire.lamps then return end
+    -- Pay bulbs out from the tip. Once the pool is full distribute them
+    -- across the entire span, including on long cross-street throws.
+    local spacing=math.max(wire.spacing,length/(#wire.lamps+1))
+    local count=flying and math.min(#wire.lamps,math.max(0,math.floor((length-25)/spacing))) or 0
+    for i=1,math.max(count,wire.count) do
+        local a=wire.lamps[i]
+        if a:IsValid() then
+            if i<=count then
+                local at=(1-i*spacing/length)*(#points-1)
+                local j=math.floor(at)+1
+                local p,q,t=points[j],points[j+1],at%1
+                a:K2_SetActorLocation({X=p.X+(q.X-p.X)*t,Y=p.Y+(q.Y-p.Y)*t,
+                    Z=p.Z+(q.Z-p.Z)*t},false,{},true)
+            end
+            if (i<=count)~=(i<=wire.count) then a:SetActorHiddenInGame(i>count) end
+        end
+    end
+    wire.count=count
+end
+
 -- Fit a hanging lead from the loop to the moving bulb. A spring on the
 -- middle of the lead lags turns and jumps. The two ends stay pinned.
-function L.update(wire,now,hand,bulb,jiggle)
+function L.update(wire,now,hand,bulb,jiggle,yaw,flying)
     local dx,dy,dz=bulb.X-hand.X,bulb.Y-hand.Y,bulb.Z-hand.Z
     local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
     if distance<2 or distance>5200 then return L.hide(wire,true) end
+    local comp
     if wire.native then
-        -- Leave some slack at rest and pay the lead out in flight. Never
-        -- alter NumSegments on a live solver or write its particle array.
-        local length=distance+math.min(jiggle and 17 or 5,distance*.30)
-        if math.abs(length-wire.length)>1 then
-            local actor=wire.parts[1]
-            if not actor:IsValid() then return end
-            actor:K2_GetRootComponent().CableLength=length
-            wire.length=length
+        if not wire.parts[1]:IsValid() then return L.hide(wire,true) end
+        comp=wire.parts[1]:K2_GetRootComponent()
+        -- Never resize a live solver. Only drive a verified extension,
+        -- with exactly the number of points allocated by this instance.
+        if wire.drive and not wire.n then
+            local samples={}
+            local ok=pcall(function() comp:GetCableParticleLocations(samples) end)
+            if not ok or #samples>65 then wire.drive=false
+            elseif #samples>=3 then wire.n=#samples-1 end
         end
-        return L.hide(wire,false)
     end
     local dt=math.max(.001,math.min(.05,now-(wire.t or now)))
-    local reset=not wire.t or now-wire.t>.25
+    local reset=not wire.t or now-wire.t>.25 or wire.hidden or (wire.flying and not flying)
+    wire.flying=flying
     wire.t=now
     local lag={}
     for _,k in ipairs({"X","Y","Z"}) do
         local s=wire[k]
         if reset then s={x=hand[k],v=0};wire[k]=s end
-        s.v=s.v+((hand[k]-s.x)*180-17*s.v)*dt
+        s.v=s.v+((hand[k]-s.x)*120-10*s.v)*dt
         s.x=s.x+s.v*dt
-        lag[k]=jiggle and math.max(-12,math.min(12,(s.x-hand[k])*.48)) or 0
+        lag[k]=jiggle and math.max(-16,math.min(16,(s.x-hand[k])*.68)) or 0
     end
-    local sag=math.min(24,distance*.29)
-    local x,y,z=hand.X,hand.Y,hand.Z
-    for i,a in ipairs(wire.parts) do
-        local t=i/#wire.parts
+    -- Bow forward around the coat while held. As line pays out, transfer
+    -- this bend toward the wrist instead of pulling the whole span sideways.
+    local angle=math.rad(yaw or 0)
+    local fx,fy=math.cos(angle),math.sin(angle)
+    local forward=lag.X*fx+lag.Y*fy
+    local guard=math.min(27,distance*.55)
+    local sag=math.min(flying and 45 or 25,distance*.32)
+    local n=wire.native and (wire.n or 8) or #wire.parts
+    local points,length={hand},0
+    for i=1,n do
+        local t=i/n
         local bend=4*t*(1-t)
-        local nx=hand.X+dx*t+lag.X*bend
-        local ny=hand.Y+dy*t+lag.Y*bend
-        local nz=hand.Z+dz*t+(lag.Z-sag)*bend
-        local u,v,w=nx-x,ny-y,nz-z
-        local h=math.sqrt(u*u+v*v)
-        local len=math.sqrt(h*h+w*w)
-        -- Engine cylinder is 100 cm long along local Z, centred at origin.
-        a:K2_SetActorLocationAndRotation({X=(x+nx)*.5,Y=(y+ny)*.5,Z=(z+nz)*.5},
-            {Pitch=-math.deg(math.atan(h,w)),Yaw=math.deg(math.atan(v,u)),Roll=0},false,{},true)
-        a:SetActorScale3D({X=wire.width,Y=wire.width,Z=(len+.55)/100})
-        x,y,z=nx,ny,nz
+        local bow=flying and guard*(1-t)^3 or guard-math.min(0,forward)
+        local p=points[i]
+        local q={X=hand.X+dx*t+(lag.X+fx*bow)*bend,
+            Y=hand.Y+dy*t+(lag.Y+fy*bow)*bend,Z=hand.Z+dz*t+(lag.Z-sag)*bend}
+        points[i+1]=q
+        length=length+math.sqrt((q.X-p.X)^2+(q.Y-p.Y)^2+(q.Z-p.Z)^2)
+    end
+    if comp then
+        if not wire.drive then length=distance+math.min(jiggle and 17 or 5,distance*.30) end
+        if math.abs(length-wire.length)>1 then
+            comp.CableLength=length
+            wire.length=length
+        end
+        if wire.drive and wire.n then
+            local ok,accepted=pcall(function() return comp:SetCableParticleLocations(points,true,true) end)
+            if not ok or accepted==false then wire.drive=false end
+        end
+        -- If only the stock solver is available, sample its rope instead
+        -- of drawing the lights on an unrelated synthetic arc.
+        if not wire.drive and flying and wire.lamps then
+            local ok,actual=pcall(function()
+                local raw,out={},{}
+                comp:GetCableParticleLocations(raw)
+                if #raw<2 or #raw>65 then return end
+                for i,v in ipairs(raw) do
+                    local wrapped,p=pcall(function() return v:get() end)
+                    out[i]=assert(L.point(wrapped and p or v))
+                end
+                return out
+            end)
+            if ok and actual then points=actual end
+        end
+    else
+        for i,a in ipairs(wire.parts) do
+            local p,q=points[i],points[i+1]
+            local u,v,w=q.X-p.X,q.Y-p.Y,q.Z-p.Z
+            local h=math.sqrt(u*u+v*v)
+            local len=math.sqrt(h*h+w*w)
+            -- Engine cylinder is 100 cm long along local Z, centred at origin.
+            a:K2_SetActorLocationAndRotation({X=(p.X+q.X)*.5,Y=(p.Y+q.Y)*.5,Z=(p.Z+q.Z)*.5},
+                {Pitch=-math.deg(math.atan(h,w)),Yaw=math.deg(math.atan(v,u)),Roll=0},false,{},true)
+            a:SetActorScale3D({X=wire.width,Y=wire.width,Z=(len+.55)/100})
+        end
     end
     L.hide(wire,false)
+    light_span(wire,points,length,flying)
 end
 return L
