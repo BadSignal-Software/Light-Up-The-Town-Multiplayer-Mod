@@ -89,4 +89,16 @@ assert(calls==3,"unsafe or guest interaction")
 key="TutHome"
 press()
 assert(calls==4,"host interaction lost after travel")
+local sage=actor("Character_Sage_C",chuck.x)
+sage.DialogueComponent=voice
+function voice:GetOwner() return sage end
+function trigger:GetAttachParentActor() return sage end
+key="Sagebrush"
+press()
+assert(calls==5,"host missed the ordinary NPC interaction")
+host=false
+press()
+assert(calls==6,"guest missed the ordinary NPC interaction")
+press(1,function() voice:CharacterInteracted(pawn) end)
+assert(calls==7,"native NPC dialogue replayed")
 print("PASS host-only Chuck fallback, native deduplication, range, UI, travel and cancellation")

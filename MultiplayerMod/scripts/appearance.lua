@@ -77,8 +77,10 @@ return function(api)
             local name=path:match("%.([^%.]+)$"):lower()
             if name:find("_bow") or name:find("ribbon") or name:find("collision") or
                 name:find("hook") or name:find("string") or name:find("hanger") or name:find("shadow") then return end
+            if family=="Bauble" and (name:find("cap") or name:find("cord") or name:find("wire")) then return end
             local rank=(A.variant(name)==family and 8 or A.variant(path)==family and 5 or 1)
                 +(name:find("box") and 2 or 0)+(c==default and 1 or 0)
+            if family=="Bauble" and (name:find("ball") or name:find("sphere")) then rank=rank+10 end
             if family=="Plush" and (name:find("bear") or name:find("bunny") or name:find("turtle") or
                 name:find("rabbit") or name:find("elephant") or name:find("cow")) then rank=rank+8 end
             if rank>score then best,score,kind=c,rank,k end

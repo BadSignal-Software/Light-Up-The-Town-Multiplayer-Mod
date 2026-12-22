@@ -246,6 +246,26 @@ return function(api)
             if not ok then api.log("Bean interaction: %s",tostring(err)) end
         end)
     end
+    local function triggerOwner(trigger)
+        local actor=trigger:GetAttachParentActor()
+        if api.valid(actor) and npc(class(actor)) then return actor end
+        if trigger.GetOwner then
+            local owner=trigger:GetOwner()
+            if api.valid(owner) and npc(class(owner)) then return owner end
+        end
+        -- A detached trigger can still be referenced by its voice component.
+        -- Resolve this relationship only on an actual interaction attempt.
+        local id=trigger:GetAddress()
+        for _,voice in ipairs(FindAllOf("CharacterVoiceComponent_C") or {}) do
+            if api.valid(voice) then
+                local t=voice.CharacterInteractionTrigger
+                if api.valid(t) and t:GetAddress()==id then
+                    local owner=voice:GetOwner()
+                    if api.valid(owner) and npc(class(owner)) then return owner end
+                end
+            end
+        end
+    end
     local function assist(now,pawn)
         if state.host and state.key=="TutHome" and not state.hinted and api.notify
             and now>=(state.checkChuck or 0) then
@@ -259,7 +279,9 @@ return function(api)
         if not at or now-at<0.12 then return end
         state.press=nil
         if now-at>0.5 or now-state.lastInteraction<0.9 or pawn["Cinematic Mode"]==true then return end
-        if state.host then return deferredPress(at) end
+        -- Chuck has a dedicated tutorial path. On other streets a missed
+        -- interaction can happen on either PC when the proxy overlaps first.
+        if state.host and state.key=="TutHome" then return deferredPress(at) end
         local playerVoice=pawn.DialogueComponent
         if api.valid(playerVoice) and playerVoice.InConversation then return end
         if pawn.GetValidStackableWidgetExists and pawn:GetValidStackableWidgetExists() then return end
@@ -284,7 +306,7 @@ return function(api)
             for _,a in ipairs(FindAllOf("BP_CharacterInteractionTrigger_C") or {}) do
                 if api.valid(a) and a.InteractionEnabled==true and
                     distance(a:K2_GetActorLocation(),pawn:K2_GetActorLocation())<=math.min(tonumber(a.SphereRadius) or 200,250)^2 then
-                    local owner=a:GetAttachParentActor()
+                    local owner=triggerOwner(a)
                     if api.valid(owner) and npc(class(owner)) and not blocked(class(owner)) then
                         if api.valid(trigger) then return end
                         trigger=a
@@ -293,16 +315,41 @@ return function(api)
             end
         end
         if not api.valid(trigger) then return deferredPress(at) end
-        if class(trigger)~="BP_CharacterInteractionTrigger_C" or
+        if not trigger.GetClass or class(trigger)~="BP_CharacterInteractionTrigger_C" or
             trigger.InteractionEnabled~=true then return end
-        local actor=nora or trigger:GetAttachParentActor()
-        if not api.valid(actor) or not npc(class(actor)) or blocked(class(actor)) then return end
+        local actor=nora or triggerOwner(trigger)
+        if not api.valid(actor) or not npc(class(actor)) or class(actor)=="Character_Chuck_C" then return end
         local voice=actor.DialogueComponent
         if not api.valid(voice) or voice.InConversation or voice.IsSpeaking then return end
         local reach=tonumber(trigger.SphereRadius) or 250
         if distance(pawn:K2_GetActorLocation(),trigger:K2_GetActorLocation())>math.min(reach+50,450)^2 then return end
         -- Same event as BP_CharacterInteractionTrigger.InteractionLogic.
-        voice:CharacterInteracted(pawn)
+        -- Native interaction can start a camera. Leave the manager tick
+        -- and re-resolve the trigger first, without retaining UE pointers.
+        if nora or not api.defer then return voice:CharacterInteracted(pawn) end
+        local session,id,owner=state,trigger:GetAddress(),actor:GetAddress()
+        api.defer(function()
+            if state~=session or state.lastPress~=at or os.clock()-at>.55
+                or os.clock()-state.lastInteraction<.9 then return end
+            pcall(function()
+                local player=api.actors()
+                if not api.valid(player) or player:GetAddress()~=state.pawn or player["Cinematic Mode"] then return end
+                for _,t in ipairs(FindAllOf("BP_CharacterInteractionTrigger_C") or {}) do
+                    if api.valid(t) and t:GetAddress()==id and t.InteractionEnabled==true then
+                        local a=triggerOwner(t)
+                        if not api.valid(a) and state.key=="Suburb01" then a=FindFirstOf("Character_Nora_C") end
+                        if not api.valid(a) or a:GetAddress()~=owner or blocked(class(a)) then return end
+                        local v=a.DialogueComponent
+                        if api.valid(v) and not v.InConversation and not v.IsSpeaking and
+                            distance(player:K2_GetActorLocation(),t:K2_GetActorLocation())<=math.min(reach+50,450)^2 then
+                            state.lastInteraction=os.clock()
+                            v:CharacterInteracted(player)
+                        end
+                        return
+                    end
+                end
+            end)
+        end)
     end
     function D.receive(f,key,peer,now)
         if f[1]=="hello" then

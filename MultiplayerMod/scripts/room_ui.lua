@@ -1,6 +1,7 @@
 -- Native UMG children. Store paths, not references to disposable pause widgets.
 return function(R,log)
     local N=require("native_rooms")()
+    local cheats=R.controls and require("cheat_ui")
     local menu,button,panel,toast,toastHost,toastMsg,screen
     local source,removing
     local clicks,labels={},{}
@@ -209,6 +210,7 @@ return function(R,log)
         hidden={}
     end
     local function clear(loading)
+        if R.controls then R.controls.keys.cancel() end
         if not loading then restoreTitle() end
         local shade=resolve(panel)
         if shade then shade:SetVisibility(1) end
@@ -378,7 +380,10 @@ return function(R,log)
                 if R.phase=="idle" then R.visibility=target;change("host") else R.command(target) end
             end)
         end
-        if R.phase=="idle" and c.pause then
+        if cheats and cheats(R,{screen=screen,pause=c.pause,change=change,line=line,big=big,pair=pair,
+            green=enabled,red=disabled,neutral=neutral,blue=primary,honey=honey,ice=ice}) then
+            -- The controls page has supplied all rows except Close.
+        elseif R.phase=="idle" and c.pause then
             line("Multiplayer",32)
             tags()
             line("Start or join a room from the main menu.",17)
@@ -570,6 +575,81 @@ return function(R,log)
         local badge=resolve(tagHost)
         if badge then badge.Slot:SetPosition(p) end
     end
+    local overlays={}
+    local function dismiss(id)
+        local old=overlays[id]
+        if old then remove(old.path);overlays[id]=nil end
+    end
+    local function overlay(id,msg,pos,fill)
+        local item=overlays[id]
+        if not msg or menu then return dismiss(id) end
+        if not item or item.msg~=msg or not resolve(item.path) or not resolve(item.box) then
+            dismiss(id)
+            local hud=find("UI_PlayerHUD_C")
+            if not hud then return end
+            local root=new(hud,"CanvasPanel")
+            root:SetVisibility(3)
+            attach(hud,root,"panel")
+            local badge=box(hud,fill,15,8,16,.93)
+            badge:SetContent(text(hud,msg,17,id=="quick" and cream or ink))
+            badge:SetVisibility(3)
+            local slot=root:AddChild(badge)
+            slot:SetAutoSize(true)
+            slot:SetAlignment(id=="quick" and {X=0,Y=0} or {X=.5,Y=1})
+            item={path=path(root),box=path(badge),msg=msg}
+            overlays[id]=item
+        end
+        local badge=resolve(item.box)
+        if badge and pos then badge.Slot:SetPosition(pos) end
+    end
+    local function indicators()
+        local S=R.controls
+        local now=os.clock()
+        if S and not menu and R.inSession() then
+            if S.quick then
+                local rows={"LUTTNet    |    "..S.keys.label(1).." to close",S.keys.label(2).."    Ping"}
+                if S.owner() and S.enabled then
+                    local fly,ghost,turbo=S.labels()
+                    local state={[4]=S.rules.auto and "ON" or "OFF",[7]=S.rules.follow and "ON" or "OFF",
+                        [8]=fly,[9]=ghost,[10]=turbo,[11]=S.detail()}
+                    for i=3,14 do
+                        rows[#rows+1]=S.keys.label(i).."    "..S.keys.rows[i][1].."    "..(state[i] or "")
+                    end
+                else rows[#rows+1]=S.enabled and "Host controls the rules" or "Room cheats off" end
+                overlay("quick",table.concat(rows,"\n"),{X=28,Y=85},ink)
+            else dismiss("quick") end
+            for _,id in ipairs({"self","peer"}) do
+                if S.marks.marks[id] then
+                    local p,label=S.marks.project(id,R.location(),now)
+                    overlay(id,label and ("+   "..label),p,id=="self" and honey or ice)
+                else dismiss(id) end
+            end
+        else
+            for id in pairs(overlays) do dismiss(id) end
+        end
+        if R.cheerAt and not menu and now-R.cheerAt<1.15 then
+            local flash=overlays.cheer
+            if not flash then
+                local hud=find("UI_PlayerHUD_C")
+                if hud then
+                    local glow=box(hud,"FFE08C",0,0,nil,.18)
+                    glow:SetVisibility(3)
+                    attach(hud,glow,"panel")
+                    flash={path=path(glow)}
+                    overlays.cheer=flash
+                end
+            end
+            local w=flash and resolve(flash.path)
+            if w then w:SetRenderOpacity(math.max(0,1-(now-R.cheerAt)/1.15)) end
+        else dismiss("cheer") end
+        if R.cheerAt and toast and toastMsg=="100% CHEER!" then
+            local w=resolve(toast)
+            local age=now-R.cheerAt
+            local scale=1+.22*math.sin(math.min(1,age/1.6)*math.pi*3)^2
+            if age>=1.6 then R.cheerAt=nil;scale=1 end
+            if w then w:SetRenderScale({X=scale,Y=scale}) end
+        end
+    end
     local loading=false
     local function render(polled)
         if not polled then R.poll() end
@@ -583,6 +663,7 @@ return function(R,log)
                 remove(button)
                 remove(toast)
                 remove(tag)
+                for id in pairs(overlays) do dismiss(id) end
                 panel,column,rows,menu,button=nil,nil,{},nil,nil
                 toast,toastHost,toastMsg,tag,tagHost=nil,nil,nil,nil,nil
                 source=nil
@@ -688,12 +769,17 @@ return function(R,log)
                     scanAt=os.clock()+0.4
                     render(polled)
                 end
+                if R.controls then
+                    local ok,err=pcall(R.controls.tick,os.clock(),menu~=nil,screen=="keys")
+                    if not ok then R.controls.fail(err) end
+                end
                 if loading then return end
                 if screen and R.onTitle then
                     for id in pairs(hidden) do remember(resolve(id)) end
                 elseif source then pcall(function() N.mirror(resolve(source),resolve(button)) end) end
                 focus(false)
                 safe(nametag)
+                safe(indicators)
             end)
         end
         pauseIndex=nil

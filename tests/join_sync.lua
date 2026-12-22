@@ -8,6 +8,7 @@ local function extract(name)
 end
 local exercise=assert(load([=[
 local pending,checks,gone,lastCore,joinExisting,created = {},{},{},{},{},{}
+local CFG={isProp=function() return false end}
 local ZERO_GUID="0:0:0:0"
 local os={clock=function() return 100 end}
 local function apply_upsert(f)

@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.5.1-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.6.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,44 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.5.1
+## LUTTNet 1.6.0 multiplayer test build
 
-Use **1.5.1 on both PCs**. Update the whole LUTTNet mod with your injector. The Raspberry Pi relay, Mod Manager 1.1.3 and Save Manager 1.4.1 can stay as they are.
+Update the entire mod on **both PCs**. Disable the standalone **LUTTTestMenu** first so its old hotkeys cannot run alongside the integrated controls. No Pi relay update is required. Keep a backup and use a disposable multiplayer slot. This build has automated coverage with simulated game objects and still needs a two-PC playthrough.
+
+### Multiplayer and Cheats
+
+Open **Multiplayer → Cheats** from the title or pause menu. Cheats start off. On the title screen the switch applies to the next room you host. In a live room only the host can change rules and issue actions. Guests can view the settings and change their own keys. Play only with people you trust.
+
+- **Summon all players** brings the guest beside the host. Across towns the guest uses the game's own map button. Map travel must be available and the destination selectable. Locked locations, the tutorial, loading and cutscenes can block the move.
+- **Time** offers Auto, Day, Evening, Night and Snowy. Each PC looks for a compatible game controller and falls back to a local lighting preset on supported maps. Snowy can also activate an existing snowfall effect. Auto restores the captured lighting. A preset changes the appearance of the scene and does not advance story time.
+- **Shared rewards** includes 100, 999 (shortcut) or 1,000 coins, full cheer, auto cheer, decoration and clothing grants, inventory sync and all towns. Open the map if asked so the mod can read its location buttons. Grants and unlocks can persist in the multiplayer save after cheats are disabled.
+- **Room rules** include free shopping, light limits and walk speed. These depend on the fields available in your game. If the game exposes only a numeric light limit, the mod offers a bounded 4× increase. An unavailable control reports the limitation. Check totals before buying anything.
+- **Flight and detail** has the host's flight, noclip, turbo, return to takeoff and performance controls. Live overrides are designed to reset on disable or disconnect.
+
+### Personal keys
+
+Use **Multiplayer → Cheats → Keybinds**. Click an action and press the new key, or choose Unbind. Duplicate shortcuts are rejected. The reset button restores the defaults below. These assignments live in your local `luttnet.keys` file. They cover LUTTNet actions and leave the base game's bindings alone.
+
+| Default | Action |
+| --- | --- |
+| Middle mouse | Mark a nearby NPC or coin near the reticle for eight seconds, or mark a point ahead. Works with cheats off. |
+| Insert | Open or close the quick panel. |
+| Ctrl + 1 / 2 | Add 999 coins / toggle auto cheer. |
+| Ctrl + 3 / 4 / 5 | Unlock decorations / outfits / toggle inventory sync. |
+| Ctrl + 6 / 7 / 8 | Flight / noclip / turbo. |
+| Ctrl + 9 / 0 | Performance mode / return to takeoff. |
+| Page Up / Page Down | Rise / descend while flying. |
+
+Use **Ctrl + Shift** with the number keys while the quick panel is closed. Extra actions such as summon and time of day start unbound. Avoid assigning keys you already use for other game actions.
+
+### Two-PC checks for 1.6.0
+
+1. Set the room public, wait, pick a save and confirm it appears in Browse. Test a private room and host migration. Verify the guest cannot change rules by clicking or pressing shortcuts.
+2. Rejoin a 98% street where only the guest saved extra props. Compare both meters and decorations. Reach 100% once. Check the gold flash on both screens, a single coin burst from the host, the map tick and the next unlock. Reload and check for duplicate rewards.
+3. Throw small and large baubles in both directions. Connect lights between two candy canes. Leave, return and remove an anchor. Check normal floor anchors too. Try E at each Sage Bush Avenue NPC and check for duplicate dialogue.
+4. Ping an NPC and a coin, summon from another unlocked street, cycle through all five lighting choices and close the room. Check original lighting, speed, prices and solo saves. Check both PCs for unsupported controls before relying on them.
+
+## Earlier changes in 1.5.1
 
 - **Present deletion** tracks a placed prop as soon as its actor registers. A quick removal can now sync before the appearance check finishes. The mod also remembers duplicate previews so they cannot turn into a second gift when the original is deleted.
 - **Love, star and icicle lights** keep their shape when styles share a colour name. The mod distinguishes the roll from the individual lamps and can learn a missing lamp from a completed strand on the receiving PC. The regular bulb remains the fallback if the game exposes no suitable mesh.
