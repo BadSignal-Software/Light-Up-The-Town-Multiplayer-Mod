@@ -95,6 +95,8 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     match_prop(remote,f)
     assert(first==remote.DecStaticMesh.mat)
     assert(not appearance.decode("/Game/../Unsafe.Unsafe"))
+    assert(not appearance.decode("/Game/PropsFake/Bauble.Bauble"))
+    assert(appearance.decode("/Game/Props/Bauble.Bauble"))
     assert(not appearance.decode("/Game/Meshes/Gift.Gift|0:-;vRibbonColor=1,2,3,10000"))
     assert(not appearance.decode("/Game/Meshes/Gift.Gift|0:-;tWrappingPaper=/Engine/Transient.Invalid"))
     -- Matching a hidden template would report success but leave the default
@@ -127,6 +129,80 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     assert(cube.scale.X==1.2 and cube.scale.Y==.55 and cube.scale.Z==.16)
     assert(remote.DecStaticMesh.StaticMesh==other and remote.DecStaticMesh.bVisible==false)
     assert(not CFG.isProp("/Game/Blueprints/Cables/BP_Decoration_Cable.BP_Decoration_Cable_C"))
+    do
+        -- The sender placed a bear. The guest's Blueprint rolled a turtle
+        -- on its visible component and kept a hidden default mesh.
+        local bear=obj("StaticMesh","/Game/Props/Toys/Bear.Bear")
+        local turtle=obj("StaticMesh","/Game/Props/Toys/Turtle.Turtle")
+        local lookup=StaticFindObject
+        StaticFindObject=function(path) if path==bear.path then return bear end return lookup(path) end
+        local a,b=obj("Prop","a"),obj("Prop","b")
+        local toy=variant(a,bear,{X=.4,Y=.5,Z=.6})
+        local proxy=variant(b,turtle,{X=1,Y=1,Z=1})
+        local plush={table.unpack(f)}
+        plush[18]="/Game/Blueprints/DecorationData/DS_Prop_Teddies.DS_Prop_Teddies"
+        local row=capture({[F.actor]=a},table.concat(plush,"\t",1,19))
+        assert(row[22]:find(bear.path,1,true))
+        proxy.Mobility=0
+        function proxy:SetMobility(n) self.Mobility=n end
+        function proxy:SetStaticMesh(m)
+            if self.Mobility==0 then return false end
+            self.StaticMesh=m
+        end
+        match_prop(b,row)
+        assert(proxy.StaticMesh==bear and proxy.Mobility==0 and proxy.scale.Y==toy.scale.Y)
+        assert(b.DecStaticMesh.StaticMesh==other and proxy.mat.RibbonColor.G==.75)
+        local bunny=obj("SkeletalMesh","/Game/Props/Toys/Bunny.Bunny")
+        StaticFindObject=function(path)
+            if path==bunny.path then return bunny end
+            if path=="/Script/Engine.SkeletalMeshComponent" then return obj("Class",path) end
+            return lookup(path)
+        end
+        local function jointed(actor,asset)
+            local sk=comp()
+            sk.SkeletalMeshAsset=asset
+            function sk:GetOwner() return actor end
+            function sk:GetSkeletalMeshAsset() return self.SkeletalMeshAsset end
+            function sk:SetSkeletalMesh(v) self.SkeletalMeshAsset=v end
+            function actor:K2_GetComponentsByClass(cls)
+                return cls.path:find("Skeletal") and {sk} or {self.DecStaticMesh}
+            end
+            return sk
+        end
+        jointed(a,bunny)
+        local changed=jointed(b,obj("SkeletalMesh","/Game/Props/Toys/Elephant.Elephant"))
+        row=capture({[F.actor]=a},table.concat(plush,"\t",1,19))
+        assert(row[21]:match(":SK$") and row[22]:find(bunny.path,1,true))
+        match_prop(b,row)
+        assert(changed.SkeletalMeshAsset==bunny)
+        StaticFindObject=lookup
+        -- A standalone bauble can have a hanging loop but no DS asset.
+        local ball={table.unpack(f)}
+        local parent="9:3:4:2"
+        ball[2]="/Game/Blueprints/Decorations/Ornaments/BP_Decoration_Bauble.BP_Decoration_Bauble_C"
+        ball[17],ball[18]=parent,"-"
+        a.AttachmentFinalized=false
+        assert(CFG.isProp(ball[2]) and not CFG.needsStyle(ball) and not placed_prop({[F.actor]=a},ball))
+        a.AttachmentFinalized=true
+        assert(placed_prop({[F.actor]=a},ball))
+        local ornament=obj("StaticMesh","/Game/Props/BaubleBall.BaubleBall")
+        local sphere=variant(a,ornament,{X=.7,Y=.7,Z=.7})
+        local hook=comp(obj("StaticMesh","/Game/Props/Bauble_Hook.Bauble_Hook"))
+        function hook:GetOwner() return a end
+        function a:K2_GetComponentsByClass() return {hook,sphere} end
+        row=capture({[F.actor]=a},table.concat(ball,"\t",1,19))
+        assert(row[22]:find(ornament.path,1,true) and row[17]==parent)
+        row[17],row.received=ZERO_GUID,true
+        cache[id],cache[parent],lastCore[parent]=row,f,"registered"
+        propWatch.links={[id]=parent}
+        CFG.relink({[id]=true},1)
+        assert(not pending[id],"relinked to an absent parent")
+        CFG.relink({[id]=true,[parent]=true},2)
+        assert(pending[id].f[17]==parent and pending[id].f[22]==row[22] and row[17]==ZERO_GUID)
+        forgetDecoration(id)
+        forgetDecoration(parent)
+        assert(not pending[id] and not propWatch.links[id])
+    end
     puppet=bean
     local now=10
     os.clock=function() return now end
@@ -192,6 +268,24 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     assert(not hand_preview(cable,{K2_GetActorLocation=function() return {X=0,Y=0,Z=0} end},{[F.actor]=actor}))
     assert(strand_style(cable[18]))
     assert(throws.strand.trim(cable[18])=="Garland")
+    for _,name in ipairs({"Icicle","Stars","Love"}) do
+        local path="/Game/Meshes/Decorations/Lights/"..name.."."..name
+        local model=comp(obj("StaticMesh",path))
+        local tool=obj("BP_Item_Cable_C","tool")
+        function model:GetOwner() return tool end
+        function tool:K2_GetComponentsByClass() return {model} end
+        local asset="/Game/Blueprints/DecorationData/Cables/DS_StringLights_"..name..".DS_StringLights_"..name
+        local style=strand.styleName(asset)
+        local desc=strand.observe(style,tool,nil,appearance)
+        assert(style==name and strand_style(asset) and desc and desc:find(path,1,true))
+        local h={"K",heldLights,1,1,1,"ObjectRight","None",0,0,0,0,0,0,"",style,id,10,20,30,"",desc}
+        set_held_wanted(split_tab(table.concat(h,"\t")))
+        assert(throws.tool(heldWanted) and heldWanted.pin.Z==30 and strand.lead(heldWanted)==path)
+        h[21]="/Engine/Transient.Bad"
+        set_held_wanted(h)
+        assert(not heldWanted.lamp and strand.lead(heldWanted)==strand.bulb)
+    end
+    assert(not strand.special("/Game/Meshes/Decorations/Props/Icicles.Icicles"))
     for _,style in ipairs({"Garland","Tinsel"}) do
         local h={"S",cane.path,"1","1","1","ObjectRight","None","0","0","0","0","0","0","",style,id,10,20,30,f[22]}
         set_held_wanted(h)
@@ -246,6 +340,7 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     assert(read().sz==.72 and heldKey==key)
     pawn.CurrentHeldDecoration=parseGuid(id)
     pawn.EquippedItem=nil
+    propWatch.anchor={id=id,style="Tinsel",foil="-|0:"..foil.path}
     local anchor=obj("BP_Decoration_Cable_C","anchor")
     getMgr=function() return {MasterDecorationList={ForEach=function(_,visit)
         visit({get=function() return parseGuid(id) end},{get=function() return {[F.actor]=anchor} end})
@@ -253,7 +348,8 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     assert(describe_held(pawn)==heldDesc)
     for i=1,3 do
         throws.draw.X=throws.draw.X+5
-        assert(read().pin.X==throws.draw.X and heldKey==key)
+        local received=read()
+        assert(received.pin.X==throws.draw.X and heldKey==key and received.foil.slots[0].base==foil.path)
     end
     pawn.CurrentHeldDecoration=parseGuid(ZERO_GUID)
     assert(read().pin and heldKey==key)

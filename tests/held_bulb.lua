@@ -344,6 +344,26 @@ t.render(98.4,false)
 assert(t.span.hidden and t.wire.hidden and not t.bridge.hidden and not t.handBulb.bHidden)
 env.destroy_held_visual()
 for _,a in ipairs(actors) do assert(a.dead,"orphaned visual") end
+-- The right-hand bulb, moving projectile and both lamp pools use the
+-- captured shape, including when switching styles on the same bundle.
+for _,style in ipairs({"Icicle","Stars","Love"}) do
+    local path="/Game/Meshes/Decorations/Lights/"..style.."."..style
+    env.heldWanted.style,env.heldWanted.mesh=style,"bundle"
+    env.heldWanted.lamp={mesh=path,slots={}}
+    env.build_held_visual()
+    assert(t.handBulb.StaticMeshComponent.mesh==path and env.gripBulb.StaticMeshComponent.mesh==path)
+    assert(t.span.lamps[1].StaticMeshComponent.mesh==path)
+    env.heldWanted.pin=roof
+    t.advance(99)
+    t.render(99,false)
+    assert(t.wire.count>0 and t.wire.lamps[1].StaticMeshComponent.mesh==path)
+    env.heldWanted.pin=nil
+    t.advance(100)
+    t.render(100,false)
+    for _,a in ipairs(t.wire.lamps) do assert(a.bHidden) end
+    env.destroy_held_visual()
+    env.heldWanted.lamp=nil
+end
 -- Trim uses the same two-hand path, with a wider fabric cable and no bulbs.
 for _,style in ipairs({"Garland","Tinsel"}) do
     env.heldWanted.style=style
@@ -351,12 +371,13 @@ for _,style in ipairs({"Garland","Tinsel"}) do
     env.heldWanted.pin=nil
     env.build_held_visual()
     assert(t.wire.native and t.span.native and t.bridge.native)
-    assert(t.wire.parts[1]:K2_GetRootComponent().CableWidth==(style=="Garland" and 13 or 12))
+    assert(t.wire.parts[1]:K2_GetRootComponent().CableWidth==(style=="Garland" and 13 or 14))
     assert(not t.wire.lamps and not t.span.lamps)
     env.heldWanted.pin=roof
     t.advance(101)
     t.render(101,false)
     assert(not t.wire.hidden and not t.bridge.hidden)
+    if style=="Tinsel" then assert(t.wire.parts[1]:K2_GetRootComponent().TileMaterial>1) end
     env.heldWanted.pin=nil
     t.advance(102)
     t.render(102,false)

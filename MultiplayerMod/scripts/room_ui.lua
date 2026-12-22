@@ -126,20 +126,21 @@ return function(R,log)
         local slot=c.root:AddChild(w)
         local full=pos=="panel"
         local corner=pos=="button"
+        local topLeft=corner and c.pause
         if c.canvas then
-            local a={X=full and 0 or (corner and 1 or 0.5),Y=corner and 1 or 0}
+            local a={X=(full or topLeft) and 0 or (corner and 1 or 0.5),Y=corner and not topLeft and 1 or 0}
             slot:SetAnchors({Minimum=a,Maximum=full and {X=1,Y=1} or a})
             if full then slot:SetOffsets(pad(0,0))
             else
                 slot:SetAutoSize(true)
                 slot:SetAlignment(a)
-                slot:SetPosition({X=corner and -44 or 0,Y=corner and -36 or 34})
+                slot:SetPosition(topLeft and {X=32,Y=28} or {X=corner and -44 or 0,Y=corner and -36 or 34})
             end
             slot:SetZOrder(full and 6100 or (corner and 6000 or 6200))
         else
-            slot:SetHorizontalAlignment(full and 0 or (corner and 3 or 2))
-            slot:SetVerticalAlignment(full and 0 or (corner and 3 or 1))
-            if not full then slot:SetPadding(pad(44,34)) end
+            slot:SetHorizontalAlignment(topLeft and 1 or full and 0 or (corner and 3 or 2))
+            slot:SetVerticalAlignment(full and 0 or (corner and not topLeft and 3 or 1))
+            if not full then slot:SetPadding(topLeft and pad(32,28) or pad(44,34)) end
         end
     end
     local function text(c,s,size,hex)
@@ -606,8 +607,8 @@ return function(R,log)
                 local ok,w=pcall(N.mount,c)
                 if not ok or not w then
                     local frame=box(c,"FFFFFF",5,5,32)
-                    frame:SetContent(box(c,"9BCAC1",25,12,28))
-                    frame:GetContent():SetContent(text(c,"multiplayer",23))
+                    frame:SetContent(box(c,c.pause and "A6E3D5" or "9BCAC1",25,12,28))
+                    frame:GetContent():SetContent(text(c,c.pause and "Multiplayer" or "multiplayer",c.pause and 26 or 23))
                     frame:SetVisibility(0)
                     attach(c,frame,"button")
                     w=frame

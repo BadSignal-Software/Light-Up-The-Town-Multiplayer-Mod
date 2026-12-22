@@ -6,6 +6,7 @@ return function(api)
         OwnedClothing="asset" }
     local received, sent, nextPoll, nextHide, warned
     local refresh, resendAt, seenCoins, retryHide
+    local clothingCount,checkAt
     local serial=0
     function P.testCoin()
         serial=serial+1
@@ -16,6 +17,7 @@ return function(api)
         nextPoll=0
     end
     function P.reset()
+        clothingCount,checkAt=nil,0
         refresh,resendAt,seenCoins,retryHide = {},0,{},false
         received, sent, nextPoll, nextHide, warned = {}, {}, 0, 0, {}
     end
@@ -35,7 +37,7 @@ return function(api)
         end
         local path, name = id:match("^/Game/Blueprints/([%w_/]+)%.([%w_]+)$")
         if not path or path:match("([^/]+)$") ~= name then return false end
-        if field:find("Clothing") then return path:match("^Clothing/ClothingItems/") and name:match("^CL_") end
+        if field=="OwnedClothing" then return path:match("^Clothing/ClothingItems/") and name:match("^C[LI]_") end
         return (path:match("^DecorationData/") or path:match("^Decorations/") or path:match("^Items/")) and name:match("^DS_")
     end
     function P.receive(field, id)
@@ -43,6 +45,13 @@ return function(api)
         received[field] = received[field] or {}
         if not received[field][id] then nextPoll=0 end
         received[field][id] = true
+    end
+    local function advertise(field,id)
+        sent[field] = sent[field] or {}
+        if not sent[field][id] and validKey(field,id) then
+            api.send("OWN\t"..field.."\t"..id)
+            sent[field][id] = true
+        end
     end
     local function inspect(save, field)
         local arr = save[field]
@@ -54,22 +63,21 @@ return function(api)
                 local k = api.guid(value)
                 values[#values+1], keys[k] = api.parse(k), true
             else
-                assert(api.valid(value), "unresolved asset")
+                if not api.valid(value) then return end
                 values[#values+1], keys[api.path(value)] = value, true
             end
         end)
-        assert(#values == #arr, "incomplete read")
+        if #values~=#arr then
+            -- Streaming can leave an older slot unresolved during a
+            -- purchase. Advertise known assets, never rewrite a partial list.
+            if fields[field]=="asset" then for id in pairs(keys) do advertise(field,id) end end
+            return
+        end
         return { values=values, keys=keys }
     end
     local function merge(save, field, data, spent)
         local values, keys = data.values, data.keys
-        sent[field] = sent[field] or {}
-        for id in pairs(keys) do
-            if not sent[field][id] and validKey(field,id) then
-                api.send("OWN\t"..field.."\t"..id)
-                sent[field][id] = true
-            end
-        end
+        for id in pairs(keys) do advertise(field,id) end
         local count = #values
         local changed = false
         if spent then
@@ -107,7 +115,6 @@ return function(api)
                 api.log("purchase confirmed %s %s",field,id)
             end
             refresh[field] = { tries=0, done={} }
-            nextPoll=0 -- refresh the open inventory on the next game tick
         end
         data.keys = result.keys
         api.log("progress %s count %d -> %d", field, count, #values)
@@ -177,13 +184,25 @@ return function(api)
     end
 
     local function poll(now)
-        if now < nextPoll then return end
-        nextPoll = now + 0.25
+        if now<nextPoll and now<checkAt then return end
+        checkAt=now+.09
         local gi = FindFirstOf("GameInstance_LUTT_C")
         if not api.valid(gi) then return end
         local save = gi.CurrentUserSave
         if not api.valid(save) then return end
-        if next(refresh) then refreshPurchases() end
+        -- Only read the clothing count between normal ledger polls.
+        -- Do not repeatedly enumerate all coins while shopping.
+        if now<nextPoll then
+            if not save.OwnedClothing or #save.OwnedClothing==clothingCount then return end
+            local clothes=inspect(save,"OwnedClothing")
+            if clothes then
+                merge(save,"OwnedClothing",clothes)
+                clothingCount=#save.OwnedClothing
+                if refresh.OwnedClothing then refreshPurchases() end
+            end
+            return
+        end
+        nextPoll = now + 0.25
         -- Re-advertise ownership after staggered joins or a delayed save load.
         if now>=resendAt then
             sent.OwnedDecorations,sent.OwnedClothing=nil,nil
@@ -200,12 +219,14 @@ return function(api)
                 local data = inspect(save,field)
                 if not data then return end
                 merge(save, field, data, field == 'Coins' and spent.keys or nil)
+                if field=="OwnedClothing" then clothingCount=#save[field] end
                 if kind == "guid" then
                     for id in pairs(data.keys) do if validKey(field,id) then coins[id]=true end end
                 end
             end)
             if not ok then warn(field,err) end
         end
+        if next(refresh) then refreshPurchases() end
         -- Changes trigger a scan now and one more after streaming settles.
         -- Spending a previously collected coin does not create another pickup.
         for id in pairs(coins) do

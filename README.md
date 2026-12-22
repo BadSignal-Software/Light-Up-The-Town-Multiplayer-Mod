@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.10-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.5.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,26 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.10
+## What's in LUTTNet 1.5.0
 
-Use **LUTTNet 1.4.10** on both PCs. Keep Mod Manager 1.1.3, Save Manager 1.4.1 and the current relay. Install the entire scripts folder, including `appearance.lua`, `wardrobe.lua` and `prop_flight.lua`.
+Use **1.5.0 on both PCs**. Update the whole LUTTNet mod with your injector. The Raspberry Pi relay, Mod Manager 1.1.3 and Save Manager 1.4.1 can stay as they are.
+
+- **Presents, soft toys and baubles** now send the visible model, scale on each axis and supported materials. The receiver checks the appearance again after the game applies adjustments. If a supporting decoration loads late, LUTTNet can reconnect its child when both are present.
+- **Icicle, star and love lights** use the bulb model from the tool or cable when the game exposes it. The right hand, projectile and string share the shape. The standard bulb remains the fallback. Moving or switching tools clears stale lights.
+- **Tinsel** uses a wider line and samples the active cable finish. On native cables, texture repeats scale with length.
+- **Clothing purchases** get a faster inventory check. An item that is still loading no longer holds up announcements for other purchases. LUTTNet waits for a complete list before writing to the save.
+- **Pause** has a separate Multiplayer button at the top left. The main menu keeps its existing button.
+
+### Two-PC checks for 1.5.0
+
+1. Have the host hang baubles and the guest place several different soft toys. Compare the animals, colours and attachments. Swap roles for the next throws. Place tall and flat gifts together and compare wrapping and size.
+2. Leave the street and return. Compare the same items, then remove a bauble and a toy from opposite PCs.
+3. Hold tinsel, stretch it between two anchors, walk and snip with **X**. Repeat with icicle, star and love lights. Check the hand, flight, landing and the area where Bean stood before moving. Switch to a regular light and check for leftover bulbs.
+4. Buy clothing with the other player's inventory open. Compare the unlock on both screens. Pause, open Multiplayer, close it and resume several times. Check readability and the other menu buttons.
+
+Automated tests use simulated game objects. Rendering, exact item variants and performance need a two-PC playtest. If an item differs, keep both `UE4SS.log` files before restarting and note the item and who placed it. This build records up to 24 distinct model observations per map using short asset names. The helper clears its message files on disconnect, so an empty `luttnet_out.txt` is normal.
+
+## Earlier changes in 1.4.10
 
 - **Full outfits** include extra clothing layers outside the usual hat and collar slots. An empty slot can no longer cancel the whole outfit message. The remote character keeps its own wardrobe and the local save stays untouched.
 - **Presents** use the visible box when a hidden template exists. The mod sends each axis of its scale and supported wrapping materials, then checks the variant again after placement.

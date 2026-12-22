@@ -80,3 +80,21 @@ local before=scans
 for i=1,1330 do guest.tick(38+i*0.5) end
 assert(scans-before==44 and hidden==3)
 print("coin travel and 665 seconds idle passed",scans-before)
+
+local coat="/Game/Blueprints/Clothing/ClothingItems/Body/CI_Body_DEFAULT.CI_Body_DEFAULT"
+local hat="/Game/Blueprints/Clothing/ClothingItems/Head/CL_Hat.CL_Hat"
+local shop=save()
+local sent={}
+local buyer=client(sent)
+current=shop
+buyer.tick(100)
+shop.OwnedClothing={false,hat}
+buyer.tick(100.10)
+assert(sent[1]=="OWN\tOwnedClothing\t"..hat and #shop.OwnedClothing==2)
+buyer.receive("OwnedClothing",coat)
+buyer.tick(100.11)
+assert(#shop.OwnedClothing==2 and not shop.OwnedClothing[1],"partial clothing array was overwritten")
+shop.OwnedClothing={hat}
+buyer.tick(100.4)
+assert(#shop.OwnedClothing==2 and shop.OwnedClothing[2]==coat)
+print("New clothing sent during a partial load and pending clothing merged after recovery")

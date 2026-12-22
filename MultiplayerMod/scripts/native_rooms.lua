@@ -85,12 +85,15 @@ return function()
         if not ref or not ref:IsValid() then return end
         local source=walk(ref,function(t) return t end,nil,0)
         if source then N.font=source:GetFullName():gsub("^%S+%s+","") end
+        -- The pause stack scales all of its children to fit. Borrow the
+        -- font, but let room_ui mount a separate control on the root.
+        if c.pause then return end
         local lib=StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
         local btn=lib:Create(c.host,ref:GetClass(),FindFirstOf("PlayerController"))
         if not btn or not btn:IsValid() then return end
         local labelled=false
         walk(btn,function(t)
-            t:SetText(FText(c.pause and "Multiplayer" or "multiplayer"))
+            t:SetText(FText("multiplayer"))
             labelled=true
         end,nil,0)
         if not labelled then return end
