@@ -362,6 +362,42 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     now=now+1
     send_held(pawn)
     assert(not read(),"unequipping left a ghost roll")
+    -- A style folder can carry the shape while all three assets use
+    -- the same colour suffix. The root is the tip, not the bundle.
+    for _,name in ipairs({"Heart","Star","Icicle"}) do
+        local dir="/Game/Blueprints/DecorationData/Cables/StringLights/"..name.."/"
+        local style=dir.."DS_StringLight_WarmWhite.DS_StringLight_WarmWhite"
+        local root="/Game/Meshes/Decorations/Lights/"..name.."/"
+        local bundle=obj("StaticMesh",root.."HeldRoll.HeldRoll")
+        local lamp=obj("StaticMesh",root.."SM_Lamp.SM_Lamp")
+        local other=obj("StaticMesh",root.."SM_CableBody.SM_CableBody")
+        local tool=obj("BP_Item_Cable_StringLight_C","lights")
+        local roll,body,tip=comp(bundle),comp(other),comp(lamp)
+        function tool:GetFName() return {ToString=function() return "sameTool" end} end
+        function tool:K2_GetRootComponent() return tip end
+        function tool:K2_GetComponentsByClass() return {body,roll,tip} end
+        for _,piece in ipairs({roll,body,tip}) do function piece:GetOwner() return tool end end
+        function tip:GetClass() return {GetFName=function() return {ToString=function() return "InstancedStaticMeshComponent" end} end} end
+        pawn.EquippedItem=tool
+        pawn.CurrentDecorationASS=obj("DataAsset",style)
+        local w=read()
+        assert(strand.special(w.style)==name,"shape lost to generic colour suffix")
+        assert(w.mesh==bundle.path and w.kind=="S","wrong hand bundle")
+        assert(w.lamp and strand.lead(w)==lamp.path,"whole cable used as a bulb")
+        assert(throws.tool(w) and w.attach=="ObjectLeft")
+        -- The remote tool may only expose a generic bundle. Learn the
+        -- actual lamp when its first completed span updates on this PC.
+        strand.resetModels()
+        local packet={"K",heldLights,1,1,1,"ObjectLeft","None",0,0,0,0,0,0,"",w.style,id,10,20,30}
+        set_held_wanted(packet)
+        assert(not heldWanted.lamp)
+        function tool:UpdateMeshTransforms() end
+        refresh_bulbs(tool,{f={[18]=style}})
+        assert(heldWanted.pin.id==id and strand.lead(heldWanted)==lamp.path)
+        local remembered=heldKey
+        set_held_wanted(packet)
+        assert(heldKey==remembered and strand.lead(heldWanted)==lamp.path)
+    end
     print("PASS prop look/flight, no duplicate or snapshot throws, cable shape, prop anchors, trim hand and snip")
 end
 return variants

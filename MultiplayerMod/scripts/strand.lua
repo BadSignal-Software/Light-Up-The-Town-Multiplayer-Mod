@@ -25,13 +25,23 @@ function L.special(name)
     local key=name:lower()
     if key:find("/props/",1,true) then return end
     if key:find("icicle",1,true) then return "Icicle" end
-    if key:find("heart",1,true) or key:find("love",1,true) then return "Heart" end
+    if key:find("heart",1,true) or (key:find("love",1,true) and not key:find("glove",1,true)) then return "Heart" end
     if key:find("star",1,true) and not key:find("start",1,true) then return "Star" end
 end
 function L.styleName(name)
     if type(name)~="string" then return end
-    return L.trim(name) or name:match("/DS_StringLights?_([%w_]+)%.")
-        or ((name:find("/Cables/",1,true) or name:find("StringLight",1,true)) and L.special(name))
+    local trim=L.trim(name)
+    if trim then return trim end
+    local key=name:lower()
+    if not (key:find("/cables/",1,true) or key:find("stringlight",1,true)) then return end
+    local _,pos=key:find("/ds_stringlights?_")
+    local suffix=pos and name:sub(pos+1):match("^([%w_]+)%.")
+    local shape=L.special(name)
+    -- Preserve the family if the asset name only describes the colour.
+    if shape and not L.special(suffix) then
+        return suffix and (shape.."_"..suffix):sub(1,48) or shape
+    end
+    return suffix
 end
 function L.style(pawn,path)
     -- Some tools reuse the same mesh and GUID after an inventory change.
@@ -43,6 +53,7 @@ end
 -- individual lights come from an instanced component on the cable.
 -- Cache plain descriptors only, and only for the three shaped families.
 local models={}
+function L.resetModels() models={} end
 function L.model(style)
     return models[style] and models[style].model
 end
@@ -50,10 +61,10 @@ function L.observe(style,actor,data,look)
     local family=L.special(style)
     if not family or not look then return end
     local known=models[style]
-    if not known or not known.component then
-        local ok,model,component=pcall(look.light,actor,data,family,L.special)
-        if ok and model then
-            known={model=model,component=component}
+    if not known or known.rank<5 then
+        local ok,model,rank=pcall(look.light,actor,data,family,L.special)
+        if ok and model and (not known or rank>known.rank) then
+            known={model=model,rank=rank}
             models[style]=known
         end
     end

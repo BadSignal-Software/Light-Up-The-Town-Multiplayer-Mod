@@ -100,44 +100,56 @@ return function(api)
         local class=api.class(obj)
         if class==kind or (kind=="Material" and class=="MaterialInstanceConstant") then return obj end
     end
-    -- Read only actual StaticMesh references from this tool or its style.
-    -- Shaped lamps can be named generically on a dedicated light instance.
+    -- Match component roles by asset leaf, never by a shared directory.
+    function A.roll(path)
+        local leaf=(path:match("%.([^%.]+)$") or ""):lower()
+        return leaf:find("spool") or leaf:find("bundle") or leaf:find("roll") or
+            (leaf:find("held") and not (leaf:find("bulb") or leaf:find("tip") or leaf:find("lamp")))
+    end
     function A.light(actor,data,family,shape)
-        local best,rank=nil,0
+        local best,chosen,rank=nil,nil,0
+        local function consider(mesh,comp,instanced,role)
+            if not api.valid(mesh) or api.class(mesh)~="StaticMesh" then return end
+            local path=api.path(mesh)
+            if not pathOK(path) or A.roll(path) then return end
+            local leaf=path:match("%.([^%.]+)$"):lower()
+            if leaf=="bigbulb" or leaf:find("collision") or leaf:find("cylinder") or
+                leaf:find("wire") or leaf:find("cablebody") or leaf:find("socket") then return end
+            local named=shape(leaf)
+            if named and named~=family then return end
+            local light=leaf:find("bulb") or leaf:find("lamp") or role:find("bulb") or role:find("lamp")
+            local score=instanced and ((named or light) and 5 or 3)
+                or (named and (comp and 4 or 3)) or (light and 2) or 0
+            if score>rank then best,chosen,rank=comp,path,score end
+        end
         if api.valid(actor) then
             local function lamp(c)
-                local path=A.model(c,"SM")
-                if not pathOK(path) or api.class(c.StaticMesh)~="StaticMesh" then return end
-                local name=path:lower()
-                if name:find("held") or name:find("spool") or name:find("bigbulb") or
-                    name:find("collision") or name:find("cylinder") or name:find("wire") then return end
+                local mesh=c.StaticMesh
+                if not api.valid(mesh) then mesh=c:GetStaticMesh() end
                 local instanced=(api.class(c) or ""):find("InstancedStaticMesh",1,true)
-                local score=shape(path)==family and 3 or instanced and 1 or 0
-                if score>rank then best,rank=c,score end
+                consider(mesh,c,instanced,"")
             end
             A.components(actor,"Static",lamp)
-            if not best then A.components(actor,"InstancedStatic",lamp) end
+            if rank<5 then A.components(actor,"InstancedStatic",lamp) end
+        end
+        if rank<3 and api.valid(data) then
+            pcall(function()
+                data:GetClass():ForEachProperty(function(p)
+                    local kind=p:GetClass():GetFName():ToString()
+                    if kind~="ObjectProperty" and kind~="ObjectPtrProperty" then return end
+                    local name=p:GetFName():ToString()
+                    local role=name:lower()
+                    if role:find("mesh") or role:find("lamp") or role:find("bulb") then
+                        consider(data[name],nil,false,role)
+                    end
+                end)
+            end)
         end
         if best then
-            local path=A.model(best,"SM")
-            return A.capture(best,path) or path,rank==3
+            local ok,detail=pcall(A.capture,best,chosen)
+            if ok and detail then return detail,rank end
         end
-        if not api.valid(data) then return end
-        local chosen
-        data:GetClass():ForEachProperty(function(p)
-            local kind=p:GetClass():GetFName():ToString()
-            if kind~="ObjectProperty" and kind~="ObjectPtrProperty" then return end
-            local name=p:GetFName():ToString()
-            if not name:lower():find("mesh",1,true) then return end
-            local m=data[name]
-            if not api.valid(m) or api.class(m)~="StaticMesh" then return end
-            local path=api.path(m)
-            if pathOK(path) and shape(path)==family and not path:lower():find("held") then
-                chosen=path
-                return true
-            end
-        end)
-        return chosen,false
+        return chosen,rank
     end
     function A.foil(actor)
         if not api.valid(actor) then return end

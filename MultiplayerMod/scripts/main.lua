@@ -1,4 +1,4 @@
--- LUTTNet v1.5.0 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.5.1 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -710,7 +710,7 @@ end
 local cache = {}
 -- A throw can register two GUIDs at the exact same transform. Only omit
 -- the zeroed preview if there is a sized twin and nothing depends on it.
-local function prop_duplicates(entries)
+local function prop_duplicates(entries,twins)
     local sized, zero, parents, skip = {}, {}, {}, {}
     local empty = "1:0.0000:0:0:0.000:0.000:0.000:1|2:0.0000:0:0:0.000:0.000:0.000:1"
     local function inspect(f, candidate)
@@ -719,15 +719,21 @@ local function prop_duplicates(entries)
         local key = table.concat(f,"\t",2,18)
         if candidate and f[19] == empty and not cache[f[1]] then
             zero[f[1]] = key
-        elseif (tonumber(f[19]:match("^1:([%d%.]+):")) or 0) > 0 then
-            sized[key] = true
+        else
+            if twins then twins[f[1]]=nil end
+            if (tonumber(f[19]:match("^1:([%d%.]+):")) or 0) > 0 then sized[key] = true end
         end
     end
     for _,e in pairs(entries) do inspect(e.fields,true) end
     if next(zero) then
         for _,f in pairs(cache) do inspect(f,false) end
         for g,key in pairs(zero) do
-            if sized[key] and not parents[g] then skip[g] = true end
+            -- The zero-size preview can survive its placed twin. Do not
+            -- publish it as a new present after the real gift is deleted.
+            if not parents[g] and (sized[key] or (twins and twins[g]==key)) then
+                skip[g] = true
+                if twins then twins[g]=key end
+            elseif twins then twins[g]=nil end
         end
     end
     return skip
@@ -819,6 +825,9 @@ local function create_from_fields(mgr, f)
     end
     if not found then log("create registered no decoration: %s", f[1]) end
     if found and CFG.isProp(f[2],f[18]) then
+        -- A live prop here proves registration even if it is removed
+        -- before the delayed appearance check. A GUID alone does not.
+        pcall(function() if actor and actor:IsValid() then f.confirmed=true end end)
         if actor and f[21] then pcall(match_prop,actor,f) end
         if throws.props then pcall(throws.props.handoff,f[1],actor) end
     end
@@ -880,7 +889,7 @@ end
 -- can already be asleep by the time we correct the remote particle array.
 local function strand_style(style)
     return style and (style:find("/Cables/StringLights/",1,true) or
-        (strand and style:find("/Cables/",1,true) and strand.special(style)) or
+        (strand and strand.special(style) and strand.styleName(style)) or
         (style:find("/Cables/",1,true) and style:match("%.[%w_]+$") and
             (style:lower():find("garland",1,true) or style:lower():find("tinsel",1,true))))
 end
@@ -890,6 +899,14 @@ local function refresh_bulbs(actor, p)
     -- Tinsel uses the same cable actor but lives outside StringLights.
     if not strand_style(style) then return end
     local ok, err = pcall(function() actor:UpdateMeshTransforms() end)
+    -- A placed cable on this PC can expose the actual repeated bulb
+    -- even when the other player's equipped tool only showed a bundle.
+    if ok and not p.sampled and strand.special(style) then
+        p.sampled=true
+        local name=strand.styleName(style)
+        local model=strand.observe(name,actor,nil,appearance)
+        if model and throws.learnLamp then throws.learnLamp(name,model) end
+    end
     p.meshStatus = ok and "mesh-update-called" or "mesh-update-failed"
     if not ok then log("cable mesh update failed %s: %s", p.f[1], tostring(err)) end
 end
@@ -1184,6 +1201,8 @@ local function forgetDecoration(g)
     if throws.draw and throws.draw.id==g then throws.draw=nil end
     cancel_local_read(g)
     if propWatch.missing then propWatch.missing[g]=nil end
+    if propWatch.cuts then propWatch.cuts[g]=nil end
+    if propWatch.twins then propWatch.twins[g]=nil end
     checks[g], adjQueue[g], postPlan[g], pending[g] = nil, nil, nil, nil
     lastCore[g], cache[g], lastLine[g] = nil, nil, nil
     if lastTouched == g then lastTouched = nil end
@@ -1396,6 +1415,10 @@ local function mark_dirty(self, guidP, deleting)
     -- A cut can immediately follow a placement or a bulk style update.
     -- Never suppress the removal of a known GUID. Confirm it after the hook.
     local cutting = deleting == true and (lastCore[g]~=nil or (checks[g] and checks[g].swing))
+    if cutting and cache[g] and CFG.isProp(cache[g][2],cache[g][18]) then
+        propWatch.cuts=propWatch.cuts or {}
+        propWatch.cuts[g]=os.clock()+3
+    end
     if not cutting and is_bulk(g) then return end
     local sup = suppress[g]
     if sup and os.clock() < sup and not cutting then return end
@@ -1614,12 +1637,12 @@ local function flush_dirty()
     if mgr.DecorationsFullyLoaded==false then return end
     if scan then propWatch.due = now + (now < propWatch.untilTime and 0.12 or 0.45) end
 
-    local found, present = {}, {}
+    local found, present, heldPresent = {}, {}, false
     local scaleBudget=10
     local ok, err = pcall(function()
         mgr.MasterDecorationList:ForEach(function(k, v)
             local g = guidStr(k:get())
-            if g ~= held then present[g] = true end
+            if g ~= held then present[g] = true else heldPresent=true end
             if propWatch.removal and propWatch.removal[g] then return end
             local old = cache[g]
             local checkSize = scan and scaleBudget>0 and old and CFG.isProp(old[2],old[18]) and not old.received and
@@ -1740,22 +1763,34 @@ local function flush_dirty()
     end
     -- Some removals bypass DestroyDecoration entirely. Require two complete
     -- reads of the loaded manager. Ignore hand previews and pending rebuilds.
+    local removedHeld
     if scan then
         local missing=propWatch.missing or {}
         propWatch.missing=missing
+        for g in pairs(propWatch.twins or {}) do
+            if not present[g] then propWatch.twins[g]=nil end
+        end
+        for g,untilTime in pairs(propWatch.cuts or {}) do
+            if now>untilTime then propWatch.cuts[g]=nil end
+        end
         for g in pairs(lastCore) do
             local verifying=checks[g] and not (cache[g] and cache[g].confirmed)
-            if present[g] or held==g or pending[g] or verifying or dirty[g] then
+            -- CurrentHeldDecoration can still name a deleted prop. Only
+            -- override it after a destroy event and two absent manager reads.
+            local cut=held==g and not heldPresent and propWatch.cuts and propWatch.cuts[g]
+            if present[g] or (held==g and not cut) or pending[g] or verifying or (dirty[g] and not cut) then
                 missing[g]=nil
             elseif missing[g] and now-missing[g]>=0.10 then
                 ready[g],missing[g]=true,nil
+                if cut then removedHeld=g end
             else
                 missing[g]=missing[g] or now
                 propWatch.due=math.min(propWatch.due,now+0.12)
             end
         end
     end
-    for g in pairs(prop_duplicates(found)) do
+    propWatch.twins=propWatch.twins or {}
+    for g in pairs(prop_duplicates(found,propWatch.twins)) do
         ready[g], dirty[g], propWatch.staged[g] = nil, nil, nil
     end
 
@@ -1800,7 +1835,7 @@ local function flush_dirty()
                     vlog("-> U %s %s", g, short(CFG.isProp(f[2],f[18]) and f[18] or f[2]))
                 end
             end
-        elseif not present[g] and g ~= held and lastCore[g] then
+        elseif not present[g] and (g ~= held or g==removedHeld) and lastCore[g] then
             forgetDecoration(g)
             if town and town.ready() then town.edit(g,nil) else send("D\t" .. g) end
             vlog("-> D %s", g)
@@ -1861,7 +1896,8 @@ local function snapshot(initial,key)
     end)
     if not ok then log("snapshot error: %s", tostring(err)); return false end
     if key and failed then return false end
-    local duplicates = prop_duplicates(entries)
+    propWatch.twins=propWatch.twins or {}
+    local duplicates = prop_duplicates(entries,propWatch.twins)
     for i=#entries,1,-1 do
         if duplicates[entries[i].g] then table.remove(entries,i) end
     end
@@ -2225,6 +2261,15 @@ local function revealHeld(a, kind)
     return true
 end
 
+function throws.learnLamp(style,model)
+    if not heldWanted or heldWanted.style~=style or heldWanted.lamp then return end
+    local lamp=appearance.decode(model)
+    if not lamp or lamp.mesh=="-" then return end
+    heldWanted.lamp=lamp
+    heldKey=heldKey.."|"..lamp.key
+    heldDirty=true
+end
+
 local function set_held_wanted(f)
     -- f = { kind, meshPath, sx, sy, sz, attachComponent, socket, lx, ly, lz, pitch, yaw, roll }
     -- Everything here came over the network, so it is checked before it is ever handed to the engine.
@@ -2252,10 +2297,12 @@ local function set_held_wanted(f)
         local shaped=strand.special(heldWanted.style)
         if (f[2]==heldLights or shaped) and f[14] and #f[14]>0 and #f[14]<=256 then heldWanted.palette=f[14] end
         if f[20] and appearance then heldWanted.look=appearance.decode(f[20]) end
-        if f[21] and appearance then
+        if f[21] and f[21]~="" and appearance then
             local model=appearance.decode(f[21])
             if model and shaped and model.mesh~="-" then heldWanted.lamp=model
             elseif model and heldWanted.style=="Tinsel" and model.mesh=="-" then heldWanted.foil=model end
+        elseif shaped then
+            heldWanted.lamp=appearance.decode(strand.model(heldWanted.style))
         end
         if throws.tool(heldWanted) then
             if f[16]=="cut" then
@@ -3197,7 +3244,8 @@ local function describe_item(pawn)
     local good,style=pcall(throws.strand.style,pawn,objPath)
     local trim=(good and throws.strand.trim(style)) or throws.strand.trim(item)
     local shaped=(good and strand.special(style)) or ((item or ""):find("Cable") and strand.special(item))
-    if shaped and heldDesc and strand.special(heldDesc.style)==shaped and
+    if shaped and (not good or not strand.special(style)) then style=shaped end
+    if shaped and heldDesc and heldDesc.style==style and
         (item or ""):find("BP_Decoration_Cable",1,true) then return heldDesc end
     local previous=heldDesc and throws.strand.trim(heldDesc.style)
     if previous and (not trim or previous==trim) and (item or ""):find("BP_Decoration_Cable",1,true) then
@@ -3213,7 +3261,21 @@ local function describe_item(pawn)
             kind,mesh=step("send:bundle_mesh",function() return mesh_from(comp) end)
         end
     end
-    if trim then
+    if shaped then
+        -- The leading bulb can be the root even when the actual spool is
+        -- static. A dedicated roll takes priority over a generic helper.
+        local function choose(c)
+            if c.bVisible==false or c.bHiddenInGame==true then return end
+            local k,m=mesh_from(c)
+            if not k then return end
+            local path=objPath(m)
+            if appearance.roll(path) and (strand.special(path)==shaped or not kind) then
+                kind,mesh,comp=k,m,c
+            end
+        end
+        appearance.components(actor,"Static",choose)
+        appearance.components(actor,"Skeletal",choose)
+    elseif trim then
         -- A static foil roll and a skeletal helper can coexist on the
         -- same item. Prefer a visible roll that actually names this trim.
         local best=0
@@ -3298,11 +3360,17 @@ local function describe_item(pawn)
         end
         d.kind,d.mesh,d.sx,d.sy,d.sz="K",heldLights,1,1,1
     end
+    if not shaped and not trim and (item or ""):find("StringLight",1,true) and
+        not (item:find("Neon",1,true) or item:find("Lantern",1,true)) then
+        shaped=strand.special(path)
+        if shaped then style=shaped end
+    end
     if good then d.style=style end
     d.style=d.style or trim or shaped or throws.strand.trim(path)
     if shaped then
         d.detail=strand.observe(d.style,actor,pawn.CurrentDecorationASS,appearance)
-        if d.kind=="S" and (strand.special(path) or path==strand.bulb) then
+        if d.kind=="S" and not appearance.roll(path) and
+            (strand.special(path) or path==strand.bulb or (d.detail and d.detail:match("^[^|]+")==path)) then
             d.kind,d.mesh="K",heldLights
         end
         CFG.modelNote("light",d.style,d.detail and d.detail:match("^[^|]+") or "-",short(d.mesh))
@@ -3379,7 +3447,7 @@ local function send_held(pawn)
         lastDetectAt = now
         local ok,ident=pcall(held_identity,pawn)
         if not ok then return end
-        if heldDesc and strand.trim(heldDesc.style) and ident:sub(1,2)=="-|" then
+        if heldDesc and (strand.trim(heldDesc.style) or strand.special(heldDesc.style)) and ident:sub(1,2)=="-|" then
             -- Keep emitting the latest hand anchor across the brief swap
             -- from EquippedItem to CurrentHeldDecoration. A real switch,
             -- cut or empty inventory must still clear the old tether.
@@ -3660,6 +3728,7 @@ end
 function travel.reset()
     pose={}
     CFG.models=nil
+    strand.resetModels()
     travel.grants=0
     town.leave()
     travel.rewards.reset()
@@ -4174,4 +4243,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.5.0")
+log("loaded v1.5.1")

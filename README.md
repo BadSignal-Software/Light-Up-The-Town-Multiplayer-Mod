@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.5.0-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.5.1-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,21 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.5.0
+## What's in LUTTNet 1.5.1
 
-Use **1.5.0 on both PCs**. Update the whole LUTTNet mod with your injector. The Raspberry Pi relay, Mod Manager 1.1.3 and Save Manager 1.4.1 can stay as they are.
+Use **1.5.1 on both PCs**. Update the whole LUTTNet mod with your injector. The Raspberry Pi relay, Mod Manager 1.1.3 and Save Manager 1.4.1 can stay as they are.
+
+- **Present deletion** tracks a placed prop as soon as its actor registers. A quick removal can now sync before the appearance check finishes. The mod also remembers duplicate previews so they cannot turn into a second gift when the original is deleted.
+- **Love, star and icicle lights** keep their shape when styles share a colour name. The mod distinguishes the roll from the individual lamps and can learn a missing lamp from a completed strand on the receiving PC. The regular bulb remains the fallback if the game exposes no suitable mesh.
+- Different gift wrapping and animal variants on the two screens remain a known cosmetic difference.
+
+### Two-PC checks for 1.5.1
+
+1. Place two presents close together. Delete one straight after landing and the other after several seconds. Repeat with the other player deleting. Check both screens again after returning to the street.
+2. Switch between love, star and icicle lights. Compare the left-hand roll and right-hand bulb, throw twice, walk and snip with **X**. Check again after the first completed strand, then switch to ordinary lights.
+3. If a shape still differs, keep both UE4SS logs before relaunching and note which style was equipped. Automated tests use simulated game objects. The game’s actual meshes and timing need a two-PC test.
+
+## Earlier changes in 1.5.0
 
 - **Presents, soft toys and baubles** now send the visible model, scale on each axis and supported materials. The receiver checks the appearance again after the game applies adjustments. If a supporting decoration loads late, LUTTNet can reconnect its child when both are present.
 - **Icicle, star and love lights** use the bulb model from the tool or cable when the game exposes it. The right hand, projectile and string share the shape. The standard bulb remains the fallback. Moving or switching tools clears stale lights.
