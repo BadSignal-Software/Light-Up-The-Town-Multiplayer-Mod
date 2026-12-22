@@ -20,11 +20,44 @@ function L.trim(name)
     if key:find("garland",1,true) then return "Garland" end
     if key:find("tinsel",1,true) then return "Tinsel" end
 end
+function L.special(name)
+    if type(name)~="string" then return end
+    local key=name:lower()
+    if key:find("/props/",1,true) then return end
+    if key:find("icicle",1,true) then return "Icicle" end
+    if key:find("heart",1,true) or key:find("love",1,true) then return "Heart" end
+    if key:find("star",1,true) and not key:find("start",1,true) then return "Star" end
+end
+function L.styleName(name)
+    if type(name)~="string" then return end
+    return L.trim(name) or name:match("/DS_StringLights?_([%w_]+)%.")
+        or ((name:find("/Cables/",1,true) or name:find("StringLight",1,true)) and L.special(name))
+end
 function L.style(pawn,path)
     -- Some tools reuse the same mesh and GUID after an inventory change.
     local asset=pawn.CurrentDecorationASS
     local name=path(asset) or ""
-    return L.trim(name) or name:match("/StringLights/DS_StringLight_([%w_]+)%.")
+    return L.styleName(name)
+end
+-- The held bundle often uses the common skeletal mesh, while the
+-- individual lights come from an instanced component on the cable.
+-- Cache plain descriptors only, and only for the three shaped families.
+local models={}
+function L.model(style)
+    return models[style] and models[style].model
+end
+function L.observe(style,actor,data,look)
+    local family=L.special(style)
+    if not family or not look then return end
+    local known=models[style]
+    if not known or not known.component then
+        local ok,model,component=pcall(look.light,actor,data,family,L.special)
+        if ok and model then
+            known={model=model,component=component}
+            models[style]=known
+        end
+    end
+    return known and known.model
 end
 function L.colors(actor)
     -- The item blueprint exposes its colour array before the dynamic
@@ -45,6 +78,8 @@ function L.colors(actor)
 end
 function L.lead(w)
     if L.trim(w.style) then return "/Engine/BasicShapes/Sphere.Sphere",4.5 end
+    local shape=L.special(w.style)
+    if shape and w.lamp then return w.lamp.mesh,shape=="Icicle" and 14 or 10 end
     if w.mesh==L.lantern then
         local name=w.style=="LanternSmall" and "LanternSmall" or "LanternLarge"
         return lunar..name.."."..name, name=="LanternSmall" and 8 or 12
@@ -61,6 +96,8 @@ function L.scale(w)
     -- Never let that temporary transform replace the stable equipped size.
     -- HeldCableSK uses the same equipped size for all its materials.
     -- The large and small lanterns share a separate held mesh.
+    if L.special(w.style) and not w.mesh:find("HeldCableSK",1,true) and
+        math.min(w.sx or 0,w.sy or 0,w.sz or 0)>.15 then return end
     local s=w.mesh==L.lantern and 1 or .639
     w.sx,w.sy,w.sz=s,s,s
 end
@@ -83,6 +120,7 @@ function L.fabric(comp,w,valid,path)
 end
 function L.dispose(wire)
     if not wire then return end
+    pcall(L.hide,wire,true)
     for _,a in ipairs(wire.lamps or {}) do
         pcall(function() if a:IsValid() then a:K2_DestroyActor() end end)
     end
@@ -118,7 +156,7 @@ local function tether(world,from,neon,api)
         c:SetAttachEndToComponent(api.tip,api.none)
         local mat=api.fabric or api.asset(neon and tube or black)
         if api.valid(mat) then c:SetMaterial(0,mat) end
-        return {parts={actor},native=true,length=70,drive=api.drive}
+        return {parts={actor},native=true,length=70,drive=api.drive,foil=api.foil}
     end)
     if ok then return wire end
     if actor then L.dispose({parts={actor}}) end
@@ -128,7 +166,9 @@ function L.make(world,from,neon,api)
     if not L.point(from) then return nil,"missing hand location" end
     -- Prefer a controllable span. On builds without the particle setter,
     -- use the segmented version if the engine cylinder is packaged.
-    local cable=api.drive~=false and tether(world,from,neon,api)
+    -- Tinsel has no lamp pool to align. Prefer the continuous UVs of
+    -- the native cable even on builds with only the stock solver.
+    local cable=(api.drive~=false or api.foil) and tether(world,from,neon,api)
     if cable then return cable end
     local wire={parts={}}
     local ok,err=pcall(function()
@@ -154,7 +194,7 @@ function L.make(world,from,neon,api)
     end)
     if ok then return wire end
     L.dispose(wire)
-    if api.drive==false then
+    if api.drive==false and not api.foil then
         local fallback=tether(world,from,neon,api)
         if fallback then return fallback end
     end
@@ -192,7 +232,7 @@ end
 function L.hide(wire,value)
     if not wire or wire.hidden==value then return end
     if value then
-        for i=1,wire.count or 0 do
+        for i=1,#(wire.lamps or {}) do
             local a=wire.lamps[i]
             if a:IsValid() then a:SetActorHiddenInGame(true) end
         end
@@ -268,7 +308,7 @@ function L.update(wire,now,hand,bulb,jiggle,yaw,flying,pinned)
         -- Gravity acts vertically. A nearly vertical run needs very
         -- little slack even when the lamp is high above the player.
         local drop=math.min(145,math.sqrt(dx*dx+dy*dy)*.16)
-        if reset and wire.worldSpan then wire.drop=drop end
+        if reset then wire.drop=drop end
         wire.drop=(wire.drop or sag)+(drop-(wire.drop or sag))*(1-math.exp(-10*dt))
         sag=wire.drop
     else wire.drop=nil end
@@ -286,6 +326,15 @@ function L.update(wire,now,hand,bulb,jiggle,yaw,flying,pinned)
     end
     if comp then
         if not wire.drive and not pinned then length=distance+math.min(jiggle and 17 or 5,distance*.30) end
+        if wire.foil then
+            -- Keep the foil texture at a consistent density as line pays
+            -- out instead of stretching one repeat across the street.
+            local repeats=math.max(1,math.min(80,math.floor(length/36+.5)))
+            if repeats~=wire.repeats then
+                wire.repeats=repeats
+                pcall(function() comp.TileMaterial=repeats end)
+            end
+        end
         if math.abs(length-wire.length)>1 then
             comp.CableLength=length
             wire.length=length
@@ -304,6 +353,20 @@ function L.update(wire,now,hand,bulb,jiggle,yaw,flying,pinned)
                 for i,v in ipairs(raw) do
                     local wrapped,p=pcall(function() return v:get() end)
                     out[i]=assert(L.point(wrapped and p or v))
+                end
+                local function near(a,b)
+                    return (a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2<=12^2
+                end
+                -- A stock solver may still expose the previous hand pose.
+                -- Never leave the bulbs at that position after a move.
+                if not near(out[1],hand) or not near(out[#out],bulb) then return end
+                -- Even with both ends pinned the middle can still be at
+                -- the previous hand position after a large movement.
+                local arc=0
+                for i=2,#out do
+                    local a,b=out[i-1],out[i]
+                    arc=arc+math.sqrt((a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2)
+                    if arc>length*1.5+35 then return end
                 end
                 return out
             end)

@@ -72,5 +72,14 @@ function c:GetCableParticleLocations(out)
 end
 L.update(wire,4.72,origin,{X=620,Y=-1320,Z=8},true,0,true)
 assert(lamp.pos.Y==-1330 and lamp.pos.Z==-25 and not lamp.hidden)
+-- Stock physics can be a frame behind after a large player movement.
+L.update(wire,4.76,{X=920,Y=-1320,Z=8},{X=1120,Y=-1320,Z=8},true,0,true)
+assert(lamp.pos.X>920 and lamp.pos.X<1120,"lamp stayed at the previous hand pose")
+function c:GetCableParticleLocations(out)
+    out[1],out[3]=origin,{X=620,Y=-1320,Z=8}
+    out[2]={X=-4000,Y=-1320,Z=8}
+end
+L.update(wire,4.80,origin,{X=620,Y=-1320,Z=8},true,0,true)
+assert(lamp.pos.X>420 and lamp.pos.X<620,"lamp followed a stale middle particle")
 L.dispose(wire)
-assert(actor.dead and lamp.dead)
+assert(actor.dead and lamp.dead and lamp.hidden)

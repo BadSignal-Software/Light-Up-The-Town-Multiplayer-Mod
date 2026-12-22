@@ -33,3 +33,22 @@ assert(not resolve(id) and not resolve("Injected"))
 current={}
 resolve=poll(N,id,"Injected")
 assert(not resolve(id..".Text") and scans==0)
+
+-- Pause controls sit on the menu root, clear of the scaled vertical list.
+local attach=assert(load(src:match("local function pad%b().-\n    end").."\n"..
+    src:match("local function attach%b().-\n    end").."\nreturn attach"))()
+local function placement(canvas,pause,role)
+    local s={}
+    for _,k in ipairs({"Anchors","Offsets","AutoSize","Alignment","Position","ZOrder","HorizontalAlignment","VerticalAlignment","Padding"}) do
+        s["Set"..k]=function(_,v) s[k]=v end
+    end
+    attach({canvas=canvas,pause=pause,root={AddChild=function() return s end}},btn,role)
+    return s
+end
+local canvas=placement(true,true,"button")
+assert(canvas.Anchors.Minimum.X==0 and canvas.Alignment.Y==0 and canvas.Position.X>0 and canvas.Position.Y>0)
+assert(canvas.ZOrder<placement(true,true,"panel").ZOrder)
+local overlay=placement(false,true,"button")
+assert(overlay.HorizontalAlignment==1 and overlay.VerticalAlignment==1 and overlay.Padding.Left>0)
+assert(placement(true,false,"button").Alignment.X==1)
+assert(placement(true,true,"toast").Alignment.X==.5)

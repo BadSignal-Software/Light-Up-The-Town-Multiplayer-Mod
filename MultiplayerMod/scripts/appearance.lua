@@ -5,9 +5,13 @@ return function(api)
     local function pathOK(p)
         if type(p)~="string" or #p>220 or p:find("//",1,true) then return false end
         local dir,package,object=p:match("^/Game/([%w_ /%-]+)/([%w_ %-]+)%.([%w_ %-]+)$")
+        -- Include assets directly inside an allowed directory as well
+        -- as those in a deeper package, e.g. /Game/Props/Bauble.Bauble.
+        if dir then dir=dir.."/" end
         return package and package==object and
             (dir:match("^Meshes/") or dir:match("^ChristmasTown/") or dir:match("^Materials/")
             or dir:match("^Clothing/") or dir:match("^Decorations/") or dir:match("^Textures/")
+            or dir:match("^Props/") or dir:match("/Decorations/") or dir:match("/Props/")
             or dir:match("^Blueprints/Clothing/") or dir:match("^Blueprints/Decorations/")
             or dir:match("^Blueprints/DecorationData/") or dir:match("^Blueprints/Items/"))
     end
@@ -34,29 +38,60 @@ return function(api)
         end
         pcall(function() scan(actor:K2_GetComponentsByClass(cls)) end)
         if count==0 then pcall(function() scan(actor:GetComponentsByClass(cls)) end) end
+        if count==0 then pcall(function() scan(actor:GetComponentsByTag(cls,FName("None"))) end) end
+        if count==0 then pcall(function() inspect(actor:GetComponentByClass(cls)) end) end
     end
     function A.gift(name)
         local n=(name or ""):lower()
         return n:find("present",1,true) or n:find("gift",1,true) or n:find("parcel",1,true)
     end
-    -- A present can expose a hidden default cube as DecStaticMesh while
-    -- a different box is actually rendered. Choose the visible variant
-    -- on each PC, ignoring decoration helpers and separate bows.
-    function A.box(actor,default)
-        local best,score=default,0
-        local function inspect(c)
+    function A.variant(name)
+        local s=(name or ""):lower()
+        if A.gift(s) then return "Present" end
+        if s:find("tedd") or s:find("plush") or s:find("stuffed") or s:find("softtoy")
+            or s:find("stuffie") or s:find("cuddly") then return "Plush" end
+        if s:find("bauble") or s:find("ornament") or s:find("bobble") then return "Bauble" end
+    end
+    function A.model(c,kind)
+        if kind=="SK" then
+            local ok,asset=pcall(function() return c:GetSkeletalMeshAsset() end)
+            if ok and api.valid(asset) then return api.path(asset) end
+            local path=api.path(c.SkeletalMeshAsset)
+            if path=="-" then pcall(function() path=api.path(c.SkeletalMesh) end) end
+            return path
+        end
+        local path=api.path(c.StaticMesh)
+        if path=="-" then pcall(function() path=api.path(c:GetStaticMesh()) end) end
+        return path
+    end
+    -- Wrapped gifts, toys and hanging ornaments can have an invisible
+    -- template, a hanger and a separate visible variant. Match the main
+    -- render component without replacing the hanger or changing the parent.
+    function A.variantMesh(actor,default,family,required)
+        local best,score,kind=nil,0,nil
+        local function inspect(c,k)
+            if required and required~=k then return end
             if not api.valid(c) or c.bVisible==false or c.bHiddenInGame==true then return end
-            local path=api.path(c.StaticMesh)
+            local path=A.model(c,k)
             if not pathOK(path) then return end
             local name=path:match("%.([^%.]+)$"):lower()
-            if name:find("_bow") or name:find("ribbon") or name:find("collision") then return end
-            local rank=(A.gift(name) and 8 or A.gift(path) and 5 or 1)
+            if name:find("_bow") or name:find("ribbon") or name:find("collision") or
+                name:find("hook") or name:find("string") or name:find("hanger") or name:find("shadow") then return end
+            local rank=(A.variant(name)==family and 8 or A.variant(path)==family and 5 or 1)
                 +(name:find("box") and 2 or 0)+(c==default and 1 or 0)
-            if rank>score then best,score=c,rank end
+            if family=="Plush" and (name:find("bear") or name:find("bunny") or name:find("turtle") or
+                name:find("rabbit") or name:find("elephant") or name:find("cow")) then rank=rank+8 end
+            if rank>score then best,score,kind=c,rank,k end
         end
-        pcall(inspect,default)
-        A.components(actor,"Static",inspect)
-        return best
+        if required~="SK" then
+            pcall(inspect,default,"SM")
+            A.components(actor,"Static",function(c) inspect(c,"SM") end)
+        end
+        if required~="SM" and (not best or family=="Plush") then
+            A.components(actor,"Skeletal",function(c) inspect(c,"SK") end)
+        end
+        if best then return best,kind end
+        if required~="SK" then return default,"SM" end
     end
     function A.asset(p,kind)
         if not pathOK(p) then return end
@@ -65,6 +100,54 @@ return function(api)
         local class=api.class(obj)
         if class==kind or (kind=="Material" and class=="MaterialInstanceConstant") then return obj end
     end
+    -- Read only actual StaticMesh references from this tool or its style.
+    -- Shaped lamps can be named generically on a dedicated light instance.
+    function A.light(actor,data,family,shape)
+        local best,rank=nil,0
+        if api.valid(actor) then
+            local function lamp(c)
+                local path=A.model(c,"SM")
+                if not pathOK(path) or api.class(c.StaticMesh)~="StaticMesh" then return end
+                local name=path:lower()
+                if name:find("held") or name:find("spool") or name:find("bigbulb") or
+                    name:find("collision") or name:find("cylinder") or name:find("wire") then return end
+                local instanced=(api.class(c) or ""):find("InstancedStaticMesh",1,true)
+                local score=shape(path)==family and 3 or instanced and 1 or 0
+                if score>rank then best,rank=c,score end
+            end
+            A.components(actor,"Static",lamp)
+            if not best then A.components(actor,"InstancedStatic",lamp) end
+        end
+        if best then
+            local path=A.model(best,"SM")
+            return A.capture(best,path) or path,rank==3
+        end
+        if not api.valid(data) then return end
+        local chosen
+        data:GetClass():ForEachProperty(function(p)
+            local kind=p:GetClass():GetFName():ToString()
+            if kind~="ObjectProperty" and kind~="ObjectPtrProperty" then return end
+            local name=p:GetFName():ToString()
+            if not name:lower():find("mesh",1,true) then return end
+            local m=data[name]
+            if not api.valid(m) or api.class(m)~="StaticMesh" then return end
+            local path=api.path(m)
+            if pathOK(path) and shape(path)==family and not path:lower():find("held") then
+                chosen=path
+                return true
+            end
+        end)
+        return chosen,false
+    end
+    function A.foil(actor)
+        if not api.valid(actor) then return end
+        local cls=StaticFindObject("/Script/CableComponent.CableComponent")
+        if not api.valid(cls) then return end
+        local c=actor:GetComponentByClass(cls)
+        if not api.valid(c) then return end
+        local encoded=A.capture(c)
+        if encoded and not encoded:lower():find("invis",1,true) then return encoded end
+    end
     local function parameter(name)
         if type(name)~="string" or #name>48 or not name:match("^[%w_ %-]+$") then return end
         local n=name:lower()
@@ -72,6 +155,7 @@ return function(api)
             or n:find("pattern") or n:find("variant") or n:find("palette")
             or n:find("shape") or n:find("style") or n:find("gift") or n:find("present")
             or n:find("paper") or n:find("bow") or n:find("primary") or n:find("secondary")
+            or n:find("design") or n:find("skin") or n:find("bauble") or n:find("ornament") or n:find("plush")
     end
     local function overrides(mat,out,kind)
         local rows=mat[kind=="v" and "VectorParameterValues" or kind=="t" and "TextureParameterValues" or "ScalarParameterValues"]

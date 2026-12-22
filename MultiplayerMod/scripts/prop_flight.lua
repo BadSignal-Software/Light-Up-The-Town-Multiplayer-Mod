@@ -16,8 +16,9 @@ return function(api)
         local flight=active[g]
         if not flight then return true end
         if not api.valid(actor) or actor.bHidden==true then return false end
-        local c=actor.DecStaticMesh
-        if flight.gift then c=api.look.box(actor,c) end
+        local c
+        pcall(function() c=actor.DecStaticMesh end)
+        if flight.family then c=api.look.variantMesh(actor,c,flight.family,"SM") end
         if not api.valid(c) or not api.valid(c.StaticMesh) or c.bVisible==false or c.bHiddenInGame==true then return false end
         P.drop(g)
         return true
@@ -86,7 +87,8 @@ return function(api)
         if not api.valid(actor) then return end
         local flight={actor=actor,p=p,x=x,y=y,z=z,height=math.min(105,.16*dist),
             start=now,finish=now+duration,release=now,duration=duration,rot=rotation(f),
-            gift=api.look.gift(f[18]),scale=scaleOf(f),initial=same and api.scale(held.sx,held.sy,held.sz)}
+            family=api.look.variant(f[18]) or api.look.variant(f[2]),scale=scaleOf(f),
+            initial=same and api.scale(held.sx,held.sy,held.sz)}
         active[g]=flight
         local ok=pcall(function()
             actor:SetActorEnableCollision(false)
