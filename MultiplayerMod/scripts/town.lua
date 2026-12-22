@@ -18,7 +18,7 @@ return function(api)
         return f
     end
     local function zone(key)
-        if not maps[key] then maps[key]={rows={},edits={},throws={}} end
+        if not maps[key] then maps[key]={rows={},edits={},throws={},removing={},ack={}} end
         return maps[key]
     end
     function T.start(mode)
@@ -91,6 +91,12 @@ return function(api)
         if role=="host" then publish(localMap,zone(localMap))
         else api.send("REQUEST2\t"..localMap) end
     end
+    -- Ordered acknowledgements fence off guest physics updates which
+    -- were already on their way when the host removed the decoration.
+    local function removed(z,key,g)
+        z.ack[g]=nil
+        api.send("ACK\t"..g.."\tremoved\t"..key)
+    end
     function T.edit(g,row)
         if not active or not localMap or not guid(g) then return end
         local z=zone(localMap)
@@ -102,6 +108,10 @@ return function(api)
         -- Snapshot clearing is performed under the manager's replay guard.
         if clearing[g] or (work[g] and row) then return end
         local saved=row and row:gsub("\tthrow$","")
+        if role=="host" then
+            if row then z.removing[g]=nil
+            else z.removing[g]={due=os.clock()+.4,tries=0} end
+        end
         put(localMap,g,saved or false)
         view[g],work[g]=saved or nil,nil
         api.send("EDIT2\t"..localMap.."\t"..(row or ("-\t"..g)))
@@ -115,6 +125,11 @@ return function(api)
             end
             return true
         end
+        if kind=="ACK" and active and role=="host" and guid(key) then
+            local map=body:match("^removed\t(.+)$")
+            if map and maps[map] then maps[map].removing[key]=nil;return true end
+            return false
+        end
         if not active or not valid(key) then return false end
         if kind=="EDIT2" then
             local g=body:match("^%-\t(.+)$")
@@ -122,7 +137,13 @@ return function(api)
             if not guid(g) and not f then return true end
             g=g or f[1]
             local z=zone(key)
+            if role=="host" and f and z.removing[g] then return true end
             if role=="join" and f and z.edits[g]==false then return true end
+            if role=="join" then
+                if f or z.edits[g]==false then z.ack[g]=nil
+                elseif localMap==key then z.ack[g]=true
+                else removed(z,key,g) end
+            end
             if role=="host" and not f and not z.rows[g] then
                 -- A duplicate delete still acknowledges the guest's tombstone.
                 api.send(line)
@@ -175,24 +196,48 @@ return function(api)
     function T.step(held)
         if not localMap then return end
         local z=zone(localMap)
+        if role=="host" and next(z.removing) then
+            local now=os.clock()
+            for g,request in pairs(z.removing) do
+                if now>=request.due then
+                    if request.tries>=4 then
+                        api.log("unconfirmed removal %s on %s",g,localMap)
+                        z.removing[g]=nil
+                    else
+                        api.send("EDIT2\t"..localMap.."\t-\t"..g)
+                        request.tries=request.tries+1
+                        request.due=now+request.tries*.65
+                    end
+                    break
+                end
+            end
+        end
         -- Remove obsolete children first and place missing parents first.
         if next(clearing) then
             local parent={}
             for g in pairs(clearing) do parent[api.split(view[g])[17]]=true end
             for g in pairs(clearing) do
                 if not parent[g] and g~=held then
-                    if api.remove(g) then view[g],clearing[g]=nil,nil end
+                    if api.remove(g) then
+                        view[g],clearing[g]=nil,nil
+                        if z.ack[g] then removed(z,localMap,g) end
+                    end
                     return
                 end
             end
             return
         end
         local fallback
+        local triedRemove=false
         for g in pairs(work) do
             local row=z.rows[g]
             if g~=held then
                 local before=view[g]
                 if row==before or (row and before and api.same(before,row)) then
+                    if not row and z.ack[g] then
+                        if api.cancel and not api.cancel(g) then return end
+                        removed(z,localMap,g)
+                    end
                     if row~=before and api.refine then api.refine(row) end
                     view[g]=row
                     work[g],z.throws[g]=nil,nil
@@ -201,11 +246,16 @@ return function(api)
                     for h,old in pairs(view) do
                         if h~=g and work[h] and api.split(old)[17]==g then child=true; break end
                     end
-                    if not child then
-                        if api.remove(g) then work[g],view[g]=nil,nil end
-                        return
+                    if child then fallback=g
+                    elseif not triedRemove then
+                        triedRemove=true
+                        if api.remove(g) then
+                            work[g],view[g]=nil,nil
+                            if z.ack[g] then removed(z,localMap,g) end
+                            return
+                        end
+                        -- A deferred destroy should not stop unrelated placements.
                     end
-                    fallback=g
                 else
                     local f=decode(row)
                     if f and not work[f[17]] then
@@ -220,11 +270,12 @@ return function(api)
                 end
             end
         end
-        if fallback and not work[held] then
+        if fallback and not triedRemove and not work[held] then
             -- Break cyclic parent links through the ordinary placement queue.
             local row=z.rows[fallback]
             if row then api.place(decode(row))
             elseif not api.remove(fallback) then return end
+            if not row and z.ack[fallback] then removed(z,localMap,fallback) end
             work[fallback],view[fallback]=nil,row
         end
     end

@@ -1,4 +1,4 @@
--- Two starter bodies only. No writes to the wardrobe, game instance or local pawn.
+-- Starter coat fallback plus a per-section wardrobe snapshot. No writes to the wardrobe, game instance or local pawn.
 return function(api)
     local C = {}
     local root = "/Game/Blueprints/Clothing/ClothingItems/Body/"
@@ -128,6 +128,7 @@ return function(api)
         if result[0] then palette=result end
         return palette
     end
+    local outfit=api.look and require("wardrobe")(api,entries,readPalette,colors,choiceKeys)
     local zero="0.00000,0.00000,0.00000"
     local function savedCoat()
         local gi=FindFirstOf("GameInstance_LUTT_C")
@@ -196,11 +197,13 @@ return function(api)
     local hidden,menuPoll=nil,0
     local handOutfit
     function C.travel()
+        if outfit then outfit.reset() end
         -- Preserve only plain colour data across travel, never a material or pawn.
         palette,material,component,applied,hidden,handOutfit=nil,nil,nil,nil,nil,nil
         nextPoll,menuPoll,deadline=0,0,0
     end
     function C.reset()
+        if outfit then outfit.reset() end
         palette=nil
         hidden,menuPoll=nil,0
         handOutfit=nil
@@ -208,6 +211,7 @@ return function(api)
     end
     C.reset()
     function C.receive(f)
+        if outfit and f[1]=="slots" then return outfit.receive(f) end
         if not forms[f[1]] or #f<2 or #f>9 then return end
         local params={}
         local default=#f==2 and f[2]=="default"
@@ -310,6 +314,19 @@ return function(api)
         if hidden then return end
         if now<nextPoll or not api.valid(pawn) then return end
         nextPoll=now+0.5
+        local complete=false
+        if outfit then
+            local success,value=pcall(outfit.capture,pawn,now)
+            complete=success and value
+            if outfit.active() then
+                local applied,err=pcall(outfit.apply,proxy,pawn)
+                if not applied then warn(err) end
+            end
+        end
+        if complete then
+            if not outfit.active() then local _,err=pcall(apply,proxy,pawn); warn(err) end
+            return
+        end
         local ok,line,why=pcall(capture,pawn)
         if ok and line and line:match("\tdefault$") and last and
             line:match("^COAT\t(%w+)")==last:match("^COAT\t(%w+)") then line=last end
@@ -320,6 +337,7 @@ return function(api)
             api.send(line)
             last,deadline=line,now+5
         end
+        if outfit and outfit.active() then return end
         local _,reason=pcall(apply,proxy,pawn)
         warn(reason)
     end

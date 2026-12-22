@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.8-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.9-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,9 +9,27 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.8
+## What's in LUTTNet 1.4.9
 
-Use **LUTTNet 1.4.8**, **Mod Manager 1.1.3** and **Save Manager 1.4.1** on both PCs. No relay update is needed.
+Use **LUTTNet 1.4.9** on both PCs. Keep Mod Manager 1.1.3, Save Manager 1.4.1 and the current relay. Install the entire scripts folder, including `appearance.lua`, `wardrobe.lua` and `prop_flight.lua`.
+
+- **Outfits** now send equipped clothing meshes, hats and colours to the other Bean. The starter coat path remains available when the clothing manager is unavailable. Neither player needs to equip the other's outfit.
+- **Props** carry their visible model, scale and supported material colours. Small held presents get a size adjustment. For live throws, a temporary copy arcs to the confirmed landing point. Removing a prop cancels its flight. The guest confirms host deletions against the loaded decoration list.
+- **Tinsel and garland** use the same moving hand attachment and snip controls as string lights. The mod sends the trim material separately. Attached strings wait for their parent prop to finish resizing. Cable checks reject folded curves and accept reversed point order.
+- **Full cheer** shows a gold notice on both screens. The host checks for the game's own coin burst before attempting a missing reward event. Guests only display coin copies. Returning to a full meter should never pay again.
+- **Frame pacing** changes include batching network file writes, fewer diagnostic writes, and a limit on background prop checks per scan.
+
+### Two-PC checks for 1.4.9
+
+1. Wear the tree and Santa outfits. Swap hats, change colours, remove a hat and travel. Compare the two views after each step.
+2. Throw contrasting presents and candy canes. Delete one immediately and another after landing. Repeat with roles reversed. Reconnect and check for leftover props.
+3. Hang lights from a snowman, icicle and candy cane. Throw garland and tinsel to two anchors, walk, then snip with **X**. Compare the materials, droop and finished spans.
+4. Cross 100% on a fresh street, first with a host placement and then with a guest placement on a different street. Expect two notices, one host reward burst, matching visible coins and no duplicate payment on rejoin.
+5. Compare frame times with the previous build while placing decorations in a busy street.
+
+The automated checks simulate game objects. Visual accuracy, native reward playback and frame times still need an in-game check. If a style differs, keep both UE4SS logs and note the item name and who placed it.
+
+### Chained throws in 1.4.8
 
 The other player should see a short wire from the spool in Bean's left hand to the bulb in the right. Each new throw keeps the previous attachment connected to the flying end. Once it lands, the loose string runs from the right hand to the newest attachment.
 

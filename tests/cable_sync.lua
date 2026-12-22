@@ -366,7 +366,12 @@ local function shape_tests()
         cb({get=function() return parseGuid(g) end},{get=function() return {[F.actor]=actor} end})
         iterating=false
     end
-    getMgr=function() return {MasterDecorationList=list, DestroyDecoration=function() end} end
+    local removals=0
+    local enumerate=list.ForEach
+    getMgr=function() return {MasterDecorationList=list, DestroyDecoration=function()
+        removals=removals+1
+        if removals==2 then list.ForEach=function() end end
+    end} end
     send=function(line) replies[#replies+1]=line end
     os.clock=function() return now end
     local function step()
@@ -444,6 +449,10 @@ local function shape_tests()
     step()
     assert(updates==5 and replies[#replies]:find("mesh-update-called",1,true))
     handle("D\t"..g)
+    assert(cache[g] and not checks[g],"a no-op was treated as successful removal")
+    now=now+.2
+    assert(apply_destroy(g) and removals==2)
+    list.ForEach=enumerate
     assert(not cache[g] and not checks[g],"delete kept the remote light alive")
     -- Live throws animate, a snapshot or duplicate U must never restart one.
     local f={g,"BP_Decoration_Cable_C","0","0","0","1","100","20","50","1","1","1","200","20","50","100",ZERO_GUID,style,"-",shape}

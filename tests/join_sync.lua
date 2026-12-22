@@ -16,7 +16,7 @@ local function apply_upsert(f)
     return true
 end
 local function log() end
-]=]..extract("queue_upsert").."\n"..extract("process_pending").."\n"..[=[
+]=]..extract("strand_style").."\n"..extract("queue_upsert").."\n"..extract("process_pending").."\n"..[=[
 local function add(g,initial)
     queue_upsert({g,"Cable"},initial)
 end

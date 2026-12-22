@@ -344,6 +344,37 @@ t.render(98.4,false)
 assert(t.span.hidden and t.wire.hidden and not t.bridge.hidden and not t.handBulb.bHidden)
 env.destroy_held_visual()
 for _,a in ipairs(actors) do assert(a.dead,"orphaned visual") end
+-- Trim uses the same two-hand path, with a wider fabric cable and no bulbs.
+for _,style in ipairs({"Garland","Tinsel"}) do
+    env.heldWanted.style=style
+    env.heldWanted.mesh="bundle"
+    env.heldWanted.pin=nil
+    env.build_held_visual()
+    assert(t.wire.native and t.span.native and t.bridge.native)
+    assert(t.wire.parts[1]:K2_GetRootComponent().CableWidth==(style=="Garland" and 13 or 8))
+    assert(not t.wire.lamps and not t.span.lamps)
+    env.heldWanted.pin=roof
+    t.advance(101)
+    t.render(101,false)
+    assert(not t.wire.hidden and not t.bridge.hidden)
+    env.heldWanted.pin=nil
+    t.advance(102)
+    t.render(102,false)
+    assert(t.wire.hidden and t.span.hidden)
+    env.destroy_held_visual()
+end
+-- A tiny equip scale grows uniformly without turning a long box into a cube.
+local spawn=world.SpawnActor
+function world:SpawnActor(cls)
+    local actor=spawn(self,cls)
+    function actor:GetActorBounds(_,__,ext) ext.X,ext.Y,ext.Z=5,3,4 end
+    return actor
+end
+env.heldWanted={kind="S",mesh="Gift",attach="ObjectRight",socket="None",style="Present",
+    sx=.2,sy=.1,sz=.15}
+env.build_held_visual()
+assert(math.abs(env.heldVisual.scale.X-.6)<.0001 and math.abs(env.heldVisual.scale.Y-.3)<.0001)
+env.destroy_held_visual()
 local colors=t.strand.colors({Colors={ForEach=function(_,visit)
     for _,v in ipairs({{R=1,G=0,B=0},{R=0,G=1,B=0}}) do
         visit(0,{get=function() return v end})
