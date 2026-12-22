@@ -1,4 +1,4 @@
--- LUTTNet v1.4.9 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.4.10 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -42,6 +42,13 @@ local CFG = {
 
 local MGR = "/Game/Blueprints/DecorationManager/BP_DecorationManager.BP_DecorationManager_C"
 local PROP = "/Game/Blueprints/Decorations/Props/BP_Decoration_Prop.BP_Decoration_Prop_C"
+
+-- Some styles can register their own prop Blueprint. Keep the same
+-- preview, scale and replay checks on those subclasses as on the base prop.
+function CFG.isProp(cls)
+    return cls==PROP or (type(cls)=="string" and cls:match("^/Game/Blueprints/Decorations/Props/")
+        and cls:match("%.BP_Decoration_[%w_]+_C$"))
+end
 
 -- Struct_DecorationSaveInfo field names (taken from StructDump.txt)
 local F = {
@@ -241,7 +248,7 @@ local function build_info(f)
         [F.parent] = parseGuid(f[17] or "0:0:0:0"),
     }
     local style = findObj(f[18])
-    if f[2] == PROP and not style then return nil, "prop style not found: " .. tostring(f[18]) end
+    if CFG.isProp(f[2]) and not style then return nil, "prop style not found: " .. tostring(f[18]) end
     if f[18] and f[18]:find("/Cables/",1,true) and not style then return nil, "cable style unavailable" end
     if style then info[F.style] = style end
     if CFG.send_particles and f[20] and f[20] ~= "-" then
@@ -277,7 +284,7 @@ local function similar(a, b)
     if #fa ~= #fb then return false end
     if fa[1] ~= fb[1] or fa[2] ~= fb[2] or fa[17] ~= fb[17] or fa[18] ~= fb[18] or fa[19] ~= fb[19] then return false end
     local function close(i, tol) return math.abs((tonumber(fa[i]) or 0) - (tonumber(fb[i]) or 0)) <= tol end
-    if fa[2] == PROP then
+    if CFG.isProp(fa[2]) then
         for i=10,12 do if not close(i, 0.002) then return false end end
     end
     for i = 3, 6 do if not close(i, 0.01) then return false end end    -- rotation
@@ -409,6 +416,7 @@ local strand=require("strand")
 local function prop_visual(actor, style)
     if not actor or not actor:IsValid() then return end
     local mesh = actor.DecStaticMesh
+    if appearance.gift(style) then mesh=appearance.box(actor,mesh) end
     if not mesh or not mesh:IsValid() then return end
     local v = mesh:K2_GetComponentScale()
     if not prop_scale(v.X,v.Y,v.Z) then return end
@@ -419,8 +427,9 @@ local function prop_visual(actor, style)
     end
     local label=string.format("mesh:%.4f,%.4f,%.4f:%s",v.X,v.Y,v.Z,id)
     if style~=iceStyle then
-        local ok,info=pcall(appearance.capture,mesh,objPath(mesh.StaticMesh))
-        if ok then return label,info end
+        local path=objPath(mesh.StaticMesh)
+        local ok,info=pcall(appearance.capture,mesh,path)
+        return label,(ok and info) or (appearance.pathOK(path) and path or nil)
     end
     return label
 end
@@ -429,6 +438,7 @@ local function match_prop(actor, f)
     local x,y,z,id = (f[21] or ""):match("^mesh:([%d%.%-]+),([%d%.%-]+),([%d%.%-]+):([%w_%-]+)$")
     local target = prop_scale(x,y,z)
     local mesh = actor.DecStaticMesh
+    if appearance.gift(f[18]) then mesh=appearance.box(actor,mesh) end
     local visible = target and mesh and mesh:IsValid()
     if not visible then target = prop_scale(f[10],f[11],f[12]) end
     if not target then return "scale-unavailable" end
@@ -448,10 +458,16 @@ local function match_prop(actor, f)
         if d then
             if d.mesh~="-" and objPath(mesh.StaticMesh)~=d.mesh then
                 local asset=appearance.asset(d.mesh,"StaticMesh")
-                if asset then mesh:SetStaticMesh(asset) else variant=" variant-mismatch" end
+                if asset then
+                    mesh:SetStaticMesh(asset)
+                    f.materialKey=nil
+                end
+                if objPath(mesh.StaticMesh)~=d.mesh then variant=" variant-mismatch" end
             end
             if f.materialKey~=d.key or not appearance.matches(mesh,f.materials) then
-                f.materials=appearance.materials(mesh,d)
+                -- A missing material must not skip the world-scale match.
+                local ok,materials=pcall(appearance.materials,mesh,d)
+                f.materials=ok and materials or nil
                 f.materialKey=d.key
                 if not f.materials then variant=" material-mismatch" end
             end
@@ -495,7 +511,7 @@ local function capture(info, core, fresh)
     local f = split_tab(core)
     f[20] = particles(info)
     if f[2]:find("Cable",1,true) and not is_neon(f) then f[20]=stable_curve(f[20],f) or "-" end
-    if f[2] == PROP then
+    if CFG.isProp(f[2]) then
         local ok, visual, look = pcall(prop_visual, info[F.actor], f[18])
         if ok then f[21],f[22] = visual,look end
     end
@@ -595,7 +611,7 @@ local function queue_adj(g, str, fields)
                                 x = tonumber(x), y = tonumber(y), z = tonumber(z), valid = v == "1" }
         end
     end
-    if fields and fields[2] == PROP then
+    if fields and CFG.isProp(fields[2]) then
         for _,en in ipairs(list) do
             if en.type == 1 and en.float == 0 and tonumber(fields[10]) and tonumber(fields[10]) > 0 then
                 en.float = tonumber(fields[10])
@@ -662,7 +678,7 @@ local function prop_duplicates(entries)
     local empty = "1:0.0000:0:0:0.000:0.000:0.000:1|2:0.0000:0:0:0.000:0.000:0.000:1"
     local function inspect(f, candidate)
         if f[17] then parents[f[17]] = true end
-        if f[2] ~= PROP then return end
+        if not CFG.isProp(f[2]) then return end
         local key = table.concat(f,"\t",2,18)
         if candidate and f[19] == empty and not cache[f[1]] then
             zero[f[1]] = key
@@ -733,6 +749,9 @@ local function descendants(g, out, depth)
     return out
 end
 
+local throws = { names={"Player_Throw_01_Montage", "Player_Throw_var2_v01_Montage",
+                        "Player_Throw_var3_v01_Montage"} }
+
 local function create_from_fields(mgr, f)
     local info, err = build_info(f)
     if not info then log("upsert skipped: %s", err); return false end
@@ -748,10 +767,13 @@ local function create_from_fields(mgr, f)
     end
     -- Unreal Blueprint calls can return without raising a Lua error even if
     -- no decoration was registered. Check the manager before caching success.
-    local found = false
+    local found,actor = false,nil
     local checked, checkErr = pcall(function()
         mgr.MasterDecorationList:ForEach(function(k, v)
-            if guidStr(k:get()) == f[1] then found = true end
+            if guidStr(k:get()) == f[1] then
+                found=true
+                if CFG.isProp(f[2]) then pcall(function() actor=v:get()[F.actor] end) end
+            end
         end)
     end)
     if not checked then
@@ -759,6 +781,10 @@ local function create_from_fields(mgr, f)
         return false
     end
     if not found then log("create registered no decoration: %s", f[1]) end
+    if found and CFG.isProp(f[2]) then
+        if actor and f[21] then pcall(match_prop,actor,f) end
+        if throws.props then pcall(throws.props.handoff,f[1],actor) end
+    end
     return found
 end
 
@@ -974,7 +1000,7 @@ local function verify_placements(finish, onlyGuid)
         -- local placement or a more recent edit with an old network message.
         local f = p.f
         if status=="spawned" and cache[g] then cache[g].confirmed=true end
-        if status == "spawned" and f[2] == PROP and cache[g] == f and f.received then
+        if status == "spawned" and CFG.isProp(f[2]) and cache[g] == f and f.received then
             -- Report the live actor pivot after the adjustment pass. A parent
             -- may offset it, so never push the actor away from its attachment.
             status = "prop-spawned"
@@ -987,6 +1013,7 @@ local function verify_placements(finish, onlyGuid)
             applying = true
             local measured, result = pcall(match_prop, actors[g], f)
             applying = false
+            if throws.props then pcall(throws.props.handoff,g,actors[g]) end
             status = status .. " " .. (measured and result or "scale-unavailable")
             if not measured then vlog("prop scale %s: %s", g, tostring(result)) end
             if not p.scaleChecked and f[21] and (f[22] or not measured or result:find("corrected",1,true)
@@ -1034,7 +1061,7 @@ local function apply_upsert(f, repair)
     local g = f[1]
     local core = table.concat(f, "\t", 1, 19)
     -- Avoid removing a working prop if the replacement style is unavailable.
-    if (f[2] == PROP or (f[18] and f[18]:find("/Cables/",1,true))) and not findObj(f[18]) then
+    if (CFG.isProp(f[2]) or (f[18] and f[18]:find("/Cables/",1,true))) and not findObj(f[18]) then
         log("decoration %s: missing style %s", g, tostring(f[18]))
         return
     end
@@ -1048,7 +1075,7 @@ local function apply_upsert(f, repair)
     if not repair and similar(lastCore[g], core) and not curve_upgrade(cache[g], f) then
         -- Recheck an existing remote mesh on F6 or a visual-only change.
         -- Never take ownership of a local prop echoed by the other player.
-        if f[2] == PROP and cache[g] and cache[g].received then
+        if CFG.isProp(f[2]) and cache[g] and cache[g].received then
             f.confirmed=cache[g].confirmed
             f.received = true
             cache[g] = f
@@ -1096,12 +1123,9 @@ local function apply_upsert(f, repair)
     suppress[g] = os.clock() + 2.0
 
 
-    vlog("<- U %s %s", g, short(f[2] == PROP and f[18] or f[2]))
+    vlog("<- U %s %s", g, short(CFG.isProp(f[2]) and f[18] or f[2]))
     return true
 end
-
-local throws = { names={"Player_Throw_01_Montage", "Player_Throw_var2_v01_Montage",
-                        "Player_Throw_var3_v01_Montage"} }
 
 local function forgetDecoration(g)
     if throws.props then throws.props.drop(g) end
@@ -1216,8 +1240,10 @@ local function queue_upsert(f, initial, live, parentOnMap)
     elseif live and isCable and anchored(f[20],f) then
         delay=0.075
     end
-    if fresh and f[2]==PROP and throws and throws.propLaunch then
-        if old then delay=math.max(0,old.due-now)
+    if fresh and not isCable and throws and throws.propLaunch and CFG.isProp(f[2]) then
+        if old then
+            delay=math.max(0,old.due-now)
+            if throws.props then pcall(throws.props.adjust,f,now) end
         else
             local ok,duration=pcall(throws.propLaunch,f,now)
             if ok and duration then delay=duration end
@@ -1256,7 +1282,6 @@ local function process_pending(maxN)
                     p.f[17] = ZERO_GUID
                 end
                 pending[g] = nil
-                if throws and throws.props then throws.props.drop(g) end
                 local repair = p.retried and cache[g] == p.f
                 if apply_upsert(p.f, repair) then
                     p.due = now + (p.thrown and 0.065 or 0.6)
@@ -1389,7 +1414,7 @@ end
 
 local function clean_parent(fields, present)
     local par = fields[17]
-    if (fields[2]==PROP or fields[2]:find("Cable", 1, true)) and par ~= ZERO_GUID and
+    if (CFG.isProp(fields[2]) or fields[2]:find("Cable", 1, true)) and par ~= ZERO_GUID and
         (par == fields[1] or not present[par]) then
         fields[17] = ZERO_GUID
         return true
@@ -1511,9 +1536,15 @@ local function flush_dirty()
             if g ~= held then present[g] = true end
             if propWatch.removal and propWatch.removal[g] then return end
             local old = cache[g]
-            local checkSize = scan and scaleBudget>0 and old and old[2]==PROP and not old.received and
-                now >= propWatch.untilTime and now >= (old.nextSize or 0)
-            if checkSize then old.nextSize=now+3;scaleBudget=scaleBudget-1 end
+            local checkSize = scan and scaleBudget>0 and old and CFG.isProp(old[2]) and not old.received and
+                (old.settle or now >= propWatch.untilTime) and now >= (old.nextSize or 0)
+            if checkSize then
+                -- A gift can change model after attachment, even if the
+                -- player immediately starts throwing the next one.
+                if old.settle then old.settle=old.settle>1 and old.settle-1 or nil end
+                old.nextSize=now+(old.settle and .65 or 3)
+                scaleBudget=scaleBudget-1
+            end
             local discover = scan and (not old or checkSize) and not pending[g] and not gone[g]
                 and g ~= held and g ~= ZERO_GUID and not (suppress[g] and now < suppress[g])
             if not ready[g] and not discover and not (sampleHeld and g==held) then return end
@@ -1524,7 +1555,7 @@ local function flush_dirty()
                     deferredHeld=g
                     return
                 end
-                if not ready[g] and not checkSize and objPath(info[F.class]) ~= PROP then
+                if not ready[g] and not checkSize and not CFG.isProp(objPath(info[F.class])) then
                     -- Hierarchy/physics refreshes can suppress a child's hook.
                     -- Recover only finalized attached spans, never held ends.
                     if not objPath(info[F.class]):find("Cable",1,true)
@@ -1535,7 +1566,7 @@ local function flush_dirty()
                 end
                 local core = core_of(info, g)
                 local f = split_tab(core)
-                if f[2] == PROP then
+                if CFG.isProp(f[2]) then
                     -- A reload can already have a GUID and an actor. Neither
                     -- makes it a placed decoration. Wait for a stable record.
                     if g == held or g == ZERO_GUID or pending[g] or not placed_prop(info, f) then
@@ -1633,12 +1664,16 @@ local function flush_dirty()
             if retry then
                 vlog("cable %s: after manager refresh: %s", g, f[21] or "captured")
             end
-            local resized = old and not old.received and f[2] == PROP and f[21] and (f[21] ~= old[21] or (f[22] and f[22]~=old[22]))
+            local resized = old and not old.received and CFG.isProp(f[2]) and f[21] and (f[21] ~= old[21] or (f[22] and f[22]~=old[22]))
             if resized or not similar(lastCore[g], core) or (old and not old.received and curve_upgrade(old, f)) then
                 if e.actor and refresh_cable(e.actor, g) then
                     refreshing[g], dirty[g] = true, now
                 else
                     gone[g] = nil
+                    if CFG.isProp(f[2]) and appearance.gift(f[18]) then
+                        if not old then f.settle,f.nextSize=2,now+.25
+                        else f.settle,f.nextSize=old.settle,old.nextSize end
+                    end
                     lastCore[g], cache[g] = core, f
                     if f[21] == "approx" then dirty[g] = now + 0.10 end
                     lastTouched = g
@@ -1653,7 +1688,7 @@ local function flush_dirty()
                     lastLine[g] = "U\t" .. table.concat(f, "\t")
                     local line = lastLine[g] .. (thrown and "\tthrow" or "")
                     if town and town.ready() then town.edit(g,line:sub(3)) else send(line) end
-                    vlog("-> U %s %s", g, short(f[2] == PROP and f[18] or f[2]))
+                    vlog("-> U %s %s", g, short(CFG.isProp(f[2]) and f[18] or f[2]))
                 end
             end
         elseif not present[g] and g ~= held and lastCore[g] then
@@ -1706,7 +1741,7 @@ local function snapshot(initial,key)
                 local info = v:get()
                 local core = core_of(info, g)
                 local fields = capture(info, core)
-                if fields[2] == PROP and (g == ZERO_GUID or not placed_prop(info, fields)) then return end
+                if CFG.isProp(fields[2]) and (g == ZERO_GUID or not placed_prop(info, fields)) then return end
                 if hand_preview(fields, getPawn(), info) then return end
                 if fields[7] == "0.000" and fields[8] == "0.000" and fields[9] == "0.000"
                     and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then return end
@@ -1733,7 +1768,7 @@ local function snapshot(initial,key)
         if old and similar(lastCore[g], core) then
             fields.confirmed=true
             fields.received = old.received
-            if old.received and fields[2] == PROP and old[21] then fields[21],fields[22] = old[21],old[22] end
+            if old.received and CFG.isProp(fields[2]) and old[21] then fields[21],fields[22] = old[21],old[22] end
             if fields[21] == "approx" and anchored(old[20], fields) then
                 fields[20], fields[21], fields[22] = old[20], old[21], old[22]
             end
@@ -1838,6 +1873,7 @@ local function reset_throws()
     throws.draw,throws.previews=nil,nil
     throws.cast,throws.snip,throws.snipped=nil,nil,nil
     throws.aim,throws.lastAim,throws.refreshAt,throws.emptyAt=nil,nil,nil,nil
+    throws.releasedProp=nil
     throws.index, throws.pos, throws.last, throws.pending = nil, nil, nil, nil
     throws.sent, throws.waiting, throws.kick = nil, nil, nil
     throws.queue={}
@@ -2083,6 +2119,7 @@ local function set_held_wanted(f)
     -- f = { kind, meshPath, sx, sy, sz, attachComponent, socket, lx, ly, lz, pitch, yaw, roll }
     -- Everything here came over the network, so it is checked before it is ever handed to the engine.
     local kind = f[1]
+    local previous=heldWanted
     local key
     local function heldNumber(i,default)
         local n=tonumber(f[i])
@@ -2091,7 +2128,7 @@ local function set_held_wanted(f)
     end
     if kind ~= "S" and kind ~= "K" then
         heldWanted, key = nil, "-"
-    elseif type(f[2]) ~= "string" or not f[2]:match("^/[%w_/%.%-]+$") then
+    elseif type(f[2]) ~= "string" or not (f[2]:match("^/[%w_/%.%-]+$") or appearance.pathOK(f[2])) then
         heldWanted, key = nil, "-"
     else
         local n=heldNumber
@@ -2128,10 +2165,18 @@ local function set_held_wanted(f)
             key=table.concat({kind,f[2],heldWanted.palette or "",heldWanted.style or ""},"|")
         end
     end
-    if heldWanted and heldWanted.look then key=key.."|"..heldWanted.look.key end
+    local trim=heldWanted and strand.trim(heldWanted.style)
+    if heldWanted and heldWanted.look and not trim then key=key.."|"..heldWanted.look.key end
     if key ~= heldKey then
         heldKey = key
         heldDirty,heldRetryAt,heldFailures = true,0,0
+        throws.releasedProp=nil
+        if kind=="-" and previous and previous.style=="CandyCane" and isvalid(heldVisual) then
+            -- H can clear the hand while the sender is still verifying
+            -- the hit. Hand the visible cane directly to the flight.
+            heldRetryAt=os.clock()+.45
+            throws.releasedProp=previous
+        end
         vlog("<- H %s", key)
     elseif heldWanted and not heldDirty and not heldBadMesh[heldWanted.mesh] then
         if not isvalid(heldVisual) or (throws.tool(heldWanted) and
@@ -2141,6 +2186,24 @@ local function set_held_wanted(f)
             if isvalid(puppet) and puppet.bHidden then return end
             local ok, visible = pcall(revealHeld, heldVisual, heldWanted.kind)
             if ok and not visible then heldDirty = true end
+            if trim and heldWanted.look and previous and
+                (not previous.look or previous.look.key~=heldWanted.look.key) then
+                -- The foil can finish loading after the first hand packet.
+                -- Repaint the existing actors without losing a cast or pin.
+                pcall(function()
+                    local c=heldWanted.kind=="K" and heldVisual.SkeletalMeshComponent or heldVisual.StaticMeshComponent
+                    appearance.materials(c,heldWanted.look)
+                    local mat=strand.fabric(c,heldWanted,isvalid,objPath)
+                    if not isvalid(mat) then return end
+                    gripBulb.StaticMeshComponent:SetMaterial(0,mat)
+                    throws.handBulb.StaticMeshComponent:SetMaterial(0,mat)
+                    for _,wire in ipairs({throws.bridge,throws.wire,throws.span}) do
+                        for _,a in ipairs(wire.parts) do
+                            if isvalid(a) then a:K2_GetRootComponent():SetMaterial(0,mat) end
+                        end
+                    end
+                end)
+            end
         end
     end
 end
@@ -2330,13 +2393,7 @@ local function build_held_visual()
             local fabric
             if trim then
                 pcall(function()
-                    for i=0,math.min(8,comp:GetNumMaterials())-1 do
-                        local mat=comp:GetMaterial(i)
-                        if isvalid(mat) then
-                            fabric=fabric or mat
-                            if throws.strand.trim(objPath(mat))==trim then fabric=mat;break end
-                        end
-                    end
+                    fabric=throws.strand.fabric(comp,w,isvalid,objPath)
                 end)
             end
             if fabric then c:SetMaterial(0,fabric)
@@ -2371,7 +2428,7 @@ local function build_held_visual()
             local api={asset=findObj,carrier=carrier,valid=isvalid,class=class_name,
                 drive=checked and supported,cable=StaticFindObject("/Script/CableComponent.CableActor"),
                 start=parent,socket=FName(socketName),tip=hand,none=FName("None")}
-            if trim then api.fabric,api.width=fabric,trim=="Garland" and 13 or 8 end
+            if trim then api.fabric,api.width=fabric,trim=="Garland" and 13 or 12 end
             throws.bridge=throws.strand.make(world,from,neon,api)
             api.start,api.socket,api.tip=hand,api.none,c
             local wire,why=throws.strand.make(world,from,neon,api)
@@ -2987,13 +3044,38 @@ local function describe_item(pawn)
     -- the skeletal bundle so both pieces and the palette travel together.
     local item=class_name(actor)
     local good,style=pcall(throws.strand.style,pawn,objPath)
-    if (good and throws.strand.trim(style)) or throws.strand.trim(item) or item=="BP_Item_Cable_StringLight_C" or item=="BP_Item_Cable_StringLightNeon_C"
+    local trim=(good and throws.strand.trim(style)) or throws.strand.trim(item)
+    local previous=heldDesc and throws.strand.trim(heldDesc.style)
+    if previous and (not trim or previous==trim) and (item or ""):find("BP_Decoration_Cable",1,true) then
+        -- The manager owns the anchor, not the tool. Its root is often
+        -- only the small tip. A new anchor must not replace the spool.
+        return heldDesc
+    end
+    if trim or item=="BP_Item_Cable_StringLight_C" or item=="BP_Item_Cable_StringLightNeon_C"
         or item=="BP_Item_Cable_StringLight_Lantern_C" then
         SKC=SKC or find_class("/Script/Engine.SkeletalMeshComponent")
         if SKC then
             comp=step("send:bundle",function() return actor:GetComponentByClass(SKC) end)
             kind,mesh=step("send:bundle_mesh",function() return mesh_from(comp) end)
         end
+    end
+    if trim then
+        -- A static foil roll and a skeletal helper can coexist on the
+        -- same item. Prefer a visible roll that actually names this trim.
+        local best=0
+        local function choose(c)
+            if c.bVisible==false or c.bHiddenInGame==true then return end
+            local k,m=mesh_from(c)
+            if not k then return end
+            local name=objPath(m)
+            if throws.strand.trim(name)~=trim then return end
+            local s=name:lower()
+            if s:find("tip") or s:find("endpoint") or s:find("anchor") then return end
+            local score=(k=="K" and 2 or 1)+(s:find("held") and 4 or 0)
+            if score>best then kind,mesh,comp,best=k,m,c,score end
+        end
+        appearance.components(actor,"Skeletal",choose)
+        appearance.components(actor,"Static",choose)
     end
     -- 1) the root component is the cheapest and safest place to look
     local root = step("send:root", function() return actor:K2_GetRootComponent() end)
@@ -3020,6 +3102,11 @@ local function describe_item(pawn)
 
     local path = step("send:path", function() return objPath(mesh) end)
     if not path or path == "-" or path:find("/Transient", 1, true) then return nil end   -- runtime-made meshes can't be found by the peer
+    if trim and (path==strand.bulb or path:lower():find("endpoint",1,true) or
+        comp.bVisible==false or comp.bHiddenInGame==true) then
+        if previous==trim then return heldDesc end
+        return nil
+    end
 
     local d = { kind = kind, mesh = path, sx = 1, sy = 1, sz = 1,
                 attach = "ObjectRight", socket = "None", lx = 0, ly = 0, lz = 0, rp = 0, ry = 0, rr = 0 }
@@ -3060,10 +3147,25 @@ local function describe_item(pawn)
     d.style=d.style or throws.strand.trim(item) or throws.strand.trim(path)
     local label=(tostring(item)..path):lower()
     pcall(function() label=label..objPath(pawn.CurrentDecorationASS):lower() end)
-    if label:find("present",1,true) or label:find("gift",1,true) then d.style="Present" end
+    if appearance.gift(label) then
+        d.style="Present"
+        local box=appearance.box(actor,kind=="S" and comp or nil)
+        if isvalid(box) and box~=comp then
+            local model=objPath(box.StaticMesh)
+            local sc=box:K2_GetComponentScale()
+            if appearance.pathOK(model) and prop_scale(sc.X,sc.Y,sc.Z) then
+                comp,path=box,model
+                d.kind,d.mesh,d.sx,d.sy,d.sz="S",model,sc.X,sc.Y,sc.Z
+            end
+        end
+    elseif label:gsub("[^%w]",""):find("candycane",1,true) then d.style="CandyCane" end
     if throws.strand.trim(d.style) or not throws.tool(d) then
         local ok,look=pcall(appearance.capture,comp,path)
         if ok then d.look=look end
+        if trim and previous==trim and heldDesc.mesh==path and heldDesc.kind==d.kind then
+            if not d.look or d.look==path then d.look=heldDesc.look or d.look end
+            if math.min(d.sx,d.sy,d.sz)<.15 then d.sx,d.sy,d.sz=heldDesc.sx,heldDesc.sy,heldDesc.sz end
+        end
     end
     if item=="BP_Item_Cable_StringLight_Lantern_C" then
         d.kind,d.mesh="K",throws.strand.lantern
@@ -3111,6 +3213,17 @@ local function send_held(pawn)
         lastDetectAt = now
         local ok,ident=pcall(held_identity,pawn)
         if not ok then return end
+        if heldDesc and strand.trim(heldDesc.style) and ident:sub(1,2)=="-|" then
+            -- Keep emitting the latest hand anchor across the brief swap
+            -- from EquippedItem to CurrentHeldDecoration. A real switch,
+            -- cut or empty inventory must still clear the old tether.
+            local good,style=pcall(strand.style,pawn,objPath)
+            if not throws.snipped and (throws.draw or (throws.cast and now-throws.cast.at<1))
+                and good and style==heldDesc.style then
+                ident=lastIdent or ident
+                throws.refreshAt=now+.2
+            end
+        end
         if ident==EMPTY_IDENT and throws.tool(heldDesc) then
             throws.emptyAt=throws.emptyAt or now
             if now-throws.emptyAt<.38 then return end
@@ -3283,7 +3396,13 @@ throws.props=require("prop_flight")({world=UEHelpers.GetWorld,safe=safeProxy,val
     point=throws.strand.point,look=appearance,scale=prop_scale})
 function throws.propLaunch(f,now)
     if CFG.sync_animation and CFG.held_show then
-        return throws.props.begin(f,now,puppet,heldWanted)
+        local released=throws.releasedProp
+        if released and (now>heldRetryAt or not (f[18] or ""):lower():gsub("[^%w]",""):find("candycane",1,true)) then
+            released=nil
+        end
+        local duration=throws.props.begin(f,now,puppet,heldWanted or released,heldVisual)
+        if duration and released then heldRetryAt,throws.releasedProp=0,nil end
+        return duration
     end
 end
 local coats = require("coats")({
@@ -3321,7 +3440,7 @@ town = require("town")({
     same=function(a,b)
         local x,y=split_tab(a),split_tab(b)
         return similar(table.concat(x,"\t",1,19),table.concat(y,"\t",1,19))
-            and (x[2]~=PROP or (x[21]==y[21] and x[22]==y[22]))
+            and (not CFG.isProp(x[2]) or (x[21]==y[21] and x[22]==y[22]))
     end
 })
 local travel = { map = "-", peer = "-" }
@@ -3883,4 +4002,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.4.9")
+log("loaded v1.4.10")
