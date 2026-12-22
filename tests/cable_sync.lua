@@ -137,6 +137,68 @@ local function prop_tests()
     assert(items[a])
     handle("D\t"..a)
     assert(not items[a] and not cache[a])
+    -- The manager already registered a real present. Removing it before
+    -- the delayed mesh check must still go through normal deletion sync.
+    local gift="/Game/Blueprints/Decorations/Props/DS_Prop_Gift.DS_Prop_Gift"
+    local lookup=findObj
+    findObj=function(path) if path==gift then return asset(path) end return lookup(path) end
+    local present=split_tab(first:sub(3))
+    present[18]=gift
+    queue_upsert(present,false,true)
+    process_pending(1)
+    assert(items[a] and checks[a])
+    items[a]=nil
+    advance(.61);verify_placements()
+    advance(.6);advance(.16)
+    assert(sent[#sent]=="D\t"..a and not cache[a],"quick silent gift deletion was lost")
+    -- A late hand GUID alone must not erase anything. A real destroy
+    -- followed by two loaded scans without this GUID can retire the gift.
+    queue_upsert({table.unpack(present)},false,true)
+    process_pending(1)
+    held=a
+    advance(.7);verify_placements()
+    assert(items[a] and cache[a])
+    mark_dirty(nil,{get=function() return parseGuid(a) end},true)
+    items[a]=nil
+    local before=#sent
+    advance(.6)
+    assert(#sent==before)
+    advance(.6)
+    assert(#sent==before+1 and sent[#sent]=="D\t"..a,"stale hand blocked a confirmed deletion")
+    held=ZERO_GUID
+    -- Run through the room protocol as both host and guest. Include a
+    -- follow-up gift appearance packet just before the silent removal.
+    for _,role in ipairs({"host","join"}) do
+        local peerRole=role=="host" and "join" or "host"
+        local peerWire,peerView={},{}
+        local peer=require("town")({split=split_tab,log=function() end,
+            send=function(s) peerWire[#peerWire+1]=s end,
+            same=function(x,y) return x==y end,
+            place=function(row) peerView[row[1]]=true end,
+            remove=function(id) peerView[id]=nil;return true end})
+        local function deliver(wire,to)
+            while #wire>0 do assert(to.receive(table.remove(wire,1))) end
+        end
+        CFG.outgoing={batching=true}
+        town.start(role);peer.start(peerRole)
+        deliver(CFG.outgoing,peer);deliver(peerWire,town)
+        assert(town.enter("Midtown",{}) and peer.enter("Midtown",{}))
+        deliver(CFG.outgoing,peer);deliver(peerWire,town)
+        peerView[a]=true
+        peer.edit(a,table.concat(present,"\t"))
+        deliver(peerWire,town);town.step();process_pending(1)
+        deliver(CFG.outgoing,peer);peer.step()
+        assert(items[a])
+        peer.edit(a,table.concat(present,"\t").."\tmesh:1,2,1:-")
+        deliver(peerWire,town);town.step();process_pending(1)
+        items[a]=nil
+        advance(.62);verify_placements();advance(.6);advance(.17)
+        deliver(CFG.outgoing,peer);peer.step()
+        deliver(peerWire,town);town.step()
+        assert(not cache[a] and not peerView[a] and not pending[a],role.." gift survived on peer")
+        town.start(nil)
+    end
+    findObj=lookup
     print("PASS prop receive, parent order, adjustments, duplicate, missing style and two-way delete")
     local function mockMesh(size,model)
         local m=asset("mesh")
@@ -189,7 +251,11 @@ local function prop_tests()
     cache={}
     local pair={{fields=preview},{fields=fields}}
     assert(prop_duplicates(pair)[a])
+    local twins={}
+    assert(prop_duplicates(pair,twins)[a])
+    assert(prop_duplicates({pair[1]},twins)[a],"deleted prop's preview reappeared")
     preview[7]="500.000"
+    assert(not prop_duplicates({pair[1]},twins)[a] and not twins[a],"new placement was blocked")
     assert(not prop_duplicates(pair)[a])
     queue_adj(a,preview[19],preview)
     assert(adjQueue[a].list[1].float==0.788)
