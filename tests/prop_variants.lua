@@ -266,6 +266,13 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     local actor=obj("Cable","c")
     actor.AttachmentFinalized=true
     assert(not hand_preview(cable,{K2_GetActorLocation=function() return {X=0,Y=0,Z=0} end},{[F.actor]=actor}))
+    do
+        local attempt={f=cable}
+        retry_placement(id,attempt,"retry-child")
+        assert(attempt.retried and pending[id].f[17]==ZERO_GUID)
+        assert(pending[id].f[20]==cable[20] and cable[17]==parent)
+        pending[id]=nil
+    end
     assert(strand_style(cable[18]))
     assert(throws.strand.trim(cable[18])=="Garland")
     for _,name in ipairs({"Icicle","Stars","Love"}) do
@@ -397,6 +404,36 @@ local function variants(present,cane,other,comp,obj,bean,actors)
         local remembered=heldKey
         set_held_wanted(packet)
         assert(heldKey==remembered and strand.lead(heldWanted)==lamp.path)
+    end
+    do
+        local sphere=obj("StaticMesh","/Game/Props/BaubleBall.BaubleBall")
+        local cap=obj("StaticMesh","/Game/Props/Bauble_Cap.Bauble_Cap")
+        local lookup=StaticFindObject
+        StaticFindObject=function(path) if path==sphere.path then return sphere end return lookup(path) end
+        local prop=obj("Prop","ball")
+        local model=variant(prop,sphere,{X=.38,Y=.38,Z=.38})
+        prop.DecStaticMesh=comp(cap)
+        local form={table.unpack(f)}
+        form[2]="/Game/Blueprints/Cables/BP_Decoration_Cable.BP_Decoration_Cable_C"
+        form[18]="/Game/Blueprints/DecorationData/Ornaments/DS_Ornament_Blue.DS_Ornament_Blue"
+        form[1]="10:10:10:10"
+        local row=capture({[F.actor]=prop},table.concat(form,"\t",1,19))
+        assert(row[21]:find("0.3800",1,true) and row[22]:find("BaubleBall"))
+        assert(CFG.isProp(row[2],row[18]))
+        local copy=obj("Prop","proxy")
+        copy.DecStaticMesh=comp(sphere)
+        match_prop(copy,row)
+        assert(copy.DecStaticMesh.scale.X==model.scale.X)
+        local count=#actors
+        puppet=bean
+        queue_upsert(row,false,true)
+        local t=pending[row[1]].due-os.clock()
+        assert(t>=.26 and t<=.48 and #actors==count+1,"ornament used cable delay")
+        throws.props.tick(os.clock()+t/2,false)
+        assert(actors[#actors].pos.Z>65 and actors[#actors].scale.X==.38)
+        forgetDecoration(row[1])
+        assert(actors[#actors].dead)
+        StaticFindObject=lookup
     end
     print("PASS prop look/flight, no duplicate or snapshot throws, cable shape, prop anchors, trim hand and snip")
 end

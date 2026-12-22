@@ -8,6 +8,7 @@ end
 local now,placed=0,{}
 local env
 env=setmetatable({
+    CFG={isProp=function() return false end},
     os={clock=function() return now end}, ZERO_GUID="0:0:0:0",
     checks={},pending={},cache={},lastCore={},gone={},joinExisting={},
     anchored=function() return true end,

@@ -37,7 +37,7 @@ return function(api)
         end
         local path, name = id:match("^/Game/Blueprints/([%w_/]+)%.([%w_]+)$")
         if not path or path:match("([^/]+)$") ~= name then return false end
-        if field=="OwnedClothing" then return path:match("^Clothing/ClothingItems/") and name:match("^C[LI]_") end
+        if field=="OwnedClothing" then return path:match("^Clothing/ClothingItems/") and (name:match("^C[LI]_") or name:match("^PDA_CL_")) end
         return (path:match("^DecorationData/") or path:match("^Decorations/") or path:match("^Items/")) and name:match("^DS_")
     end
     function P.receive(field, id)

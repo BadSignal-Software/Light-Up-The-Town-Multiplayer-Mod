@@ -36,6 +36,7 @@ return function(base, log, gameplayReady, direct)
         return ok~=nil
     end
     function R.notify(msg)
+        if msg=="100% CHEER!" then R.cheerAt=os.clock() end
         R.notice=msg
         R.untilTime=os.time()+5
     end
@@ -95,6 +96,10 @@ return function(base, log, gameplayReady, direct)
         local result=prefix..(#keep>0 and table.concat(keep,",") or "-")..maps
         if #result<=16000 and #keep<=512 then return result end
         return wire
+    end
+    function R.inSession()
+        return active and active==R.world and joined and not leaving and not R.onTitle
+            and (R.phase=="playing" or (R.phase=="solo" and R.role=="host"))
     end
     function R.loadingSave()
         return R.phase=="loading" or (R.phase=="solo" and not joined and (pending~=nil or active~=nil))
@@ -279,8 +284,10 @@ return function(base, log, gameplayReady, direct)
             if (#f==13 or #f==14) and f[1]==id then
                 R.checkpoint=f[14]
                 lastStatus=status
-                if R.name~=f[5] or R.role~=f[3] or R.visibility~=f[12] then R.revision=R.revision+1 end
-                R.name,R.visibility,R.world=f[5],f[12],f[13]
+                if R.name~=f[5] or R.role~=f[3] or (f[3]=="host" and f[4]~="-" and R.visibility~=f[12]) then R.revision=R.revision+1 end
+                -- Idle/list responses describe the helper, not the pending host form.
+                R.name,R.world=f[5],f[13]
+                if f[3]=="host" and f[4]~="-" then R.visibility=f[12] end
                 if R.phase~=f[2] or R.peer~=f[6] or R.code~=f[4] or R.ticket~=f[11] then
                     R.revision=R.revision+1
                 end

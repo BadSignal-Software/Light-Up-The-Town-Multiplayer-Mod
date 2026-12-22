@@ -102,6 +102,17 @@ do
     y.edit(p.g,p.row);deliver(ywire,x);finish(x)
     assert(xops[1]=="+"..p.g,"acknowledged GUID should be reusable")
 end
+do
+    local h,out=client("host")
+    local j,back,ops=client("join")
+    deliver(out,j);deliver(back,h)
+    local orphan=entry(1)
+    orphan.stale=true
+    j.enter("A",{orphan,private})
+    h.enter("A",{p})
+    deliver(out,j);finish(j)
+    assert(#ops==3 and ops[3]=="+"..p.g,"same GUID with missing actor was not rebuilt")
+end
 local function list(...)
     local values={...}
     values.ForEach=function(self,cb)

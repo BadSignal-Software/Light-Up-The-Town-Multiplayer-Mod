@@ -1,4 +1,4 @@
--- LUTTNet v1.5.1 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.6.0 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -48,7 +48,8 @@ local PROP = "/Game/Blueprints/Decorations/Props/BP_Decoration_Prop.BP_Decoratio
 local appearance
 function CFG.isProp(cls,style)
     if cls==PROP then return true end
-    if type(cls)~="string" or not cls:match("^/Game/Blueprints/") or cls:find("Cable",1,true) then return false end
+    if type(cls)~="string" or not cls:match("^/Game/Blueprints/") then return false end
+    if cls:find("Cable",1,true) then return appearance and appearance.variant(style)=="Bauble" end
     return (cls:match("^/Game/Blueprints/Decorations/Props/") and cls:match("%.BP_Decoration_[%w_]+_C$"))
         or (appearance and (appearance.variant(style) or appearance.variant(cls)))
 end
@@ -554,6 +555,17 @@ local function capture(info, core, fresh)
     if CFG.isProp(f[2],f[18]) then
         local ok, visual, look = pcall(prop_visual, info[F.actor], f[18],f[2])
         if ok then f[21],f[22] = visual,look end
+        if appearance.variant(f[18])=="Bauble" or appearance.variant(f[2])=="Bauble" then
+            -- Hanging ornaments sometimes have only a root during the
+            -- first scan. Retain size while the mesh finishes loading.
+            if not f[21] then
+                local s=tonumber(("|"..f[19]):match("|1:([%d%.]+):"))
+                if s and prop_scale(s,s,s) then
+                    f[21]=string.format("mesh:%.4f,%.4f,%.4f:-",s,s,s)
+                end
+            end
+            return f
+        end
     end
     if CFG.send_particles and is_neon(f) then
         f[20]=neon_curve(f)
@@ -839,6 +851,15 @@ end
 local checks = {}
 local function retry_placement(g, p, status)
     if not p.retried then
+        -- The registry has one parent slot for a two-pin strand. If a
+        -- valid span was rejected as a child, replay its world-space pins
+        -- once without the failed attachment. Keep the source row intact.
+        local f=p.f
+        if f[17] and f[17]~=ZERO_GUID and f[2]:find("Cable",1,true)
+            and not CFG.isProp(f[2],f[18]) and anchored(f[20],f) then
+            p.f={table.unpack(f)}
+            p.f[17]=ZERO_GUID
+        end
         p.retried = true
         p.due = os.clock() + 0.7
         pending[g] = p
@@ -1054,6 +1075,14 @@ local function verify_placements(finish, onlyGuid)
         -- Stay outside MasterDecorationList iteration and never overwrite a
         -- local placement or a more recent edit with an old network message.
         local f = p.f
+        if status=="spawned" and f[17] and f[17]~=ZERO_GUID and f[2]:find("Cable",1,true)
+            and not CFG.isProp(f[2],f[18]) and actors[g].bHidden==true and anchored(f[20],f)
+            and not p.retried and cache[g]==f and f.received then
+            -- Some two-prop attachments register an invisible child. Leave
+            -- one full setup interval before falling back to the world pins.
+            if p.hiddenOnce then status="retry-child"
+            else p.hiddenOnce,status=true,"recheck" end
+        end
         if status=="spawned" and cache[g] then cache[g].confirmed=true end
         if status == "spawned" and CFG.isProp(f[2],f[18]) and cache[g] == f and f.received then
             -- Report the live actor pivot after the adjustment pass. A parent
@@ -1077,7 +1106,9 @@ local function verify_placements(finish, onlyGuid)
             if throws.props then pcall(throws.props.handoff,g,actors[g]) end
             status = status .. " " .. (measured and result or "scale-unavailable")
             if not measured then vlog("prop scale %s: %s", g, tostring(result)) end
-            if not p.scaleChecked and f[21] and (f[22] or not measured or result:find("corrected",1,true)
+            if f[21] and (appearance.variant(f[18]) or appearance.variant(f[2]))=="Bauble" and not p.baubleChecked then
+                p.baubleChecked,status=true,"recheck"
+            elseif not p.scaleChecked and f[21] and (f[22] or not measured or result:find("corrected",1,true)
                 or result:find("mismatch",1,true) or not result:find("mesh-scale",1,true)) then
                 p.scaleChecked, status = true, "recheck"
             end
@@ -1129,7 +1160,7 @@ local function apply_upsert(f, repair)
     -- Older peers may send stale hand particles or no shape at all.
     if CFG.send_particles and is_neon(f) then
         f[20]=neon_curve(f)
-    elseif CFG.send_particles and f[2]:find("Cable",1,true) then
+    elseif CFG.send_particles and not CFG.isProp(f[2],f[18]) and f[2]:find("Cable",1,true) then
         local clean=stable_curve(f[20],f)
         if clean then f[20]=clean else f[20],f[21]=fallback_curve(f),"approx" end
     end
@@ -1279,7 +1310,7 @@ local function queue_upsert(f, initial, live, parentOnMap)
     local now = os.clock()
     if propWatch and propWatch.removal then propWatch.removal[g]=nil end
     local old = pending[g]
-    local isCable = f[2] and f[2]:find("Cable", 1, true)
+    local isCable = f[2] and not CFG.isProp(f[2],f[18]) and f[2]:find("Cable", 1, true)
     -- Only the original release carries this transient flag. Snapshots, edits
     -- and retries must not restart the effect on existing decorations.
     -- Streaming can coalesce the release flag with a newer curve. A new
@@ -1497,7 +1528,7 @@ function throws.continueDraw(f,now)
 end
 
 local function hand_preview(f, pawn, info)
-    if not pawn or not f[2]:find("Cable", 1, true) then return false end
+    if not pawn or CFG.isProp(f[2],f[18]) or not f[2]:find("Cable", 1, true) then return false end
     local drag=f[19]:match("^0:[^|]+|1:[^|]+|3:[^|]+|4:[^|]+$")
     local last=throws.previews and throws.previews[f[1]]
     if not drag and not last then return false end
@@ -1512,7 +1543,8 @@ local function hand_preview(f, pawn, info)
         if actor and actor:IsValid() then finalized=actor.AttachmentFinalized end
     end) end
     -- A completed hit on a nearby prop is not a hand preview.
-    if finalized==true and f[17] and f[17]~=ZERO_GUID and f[17]~=f[1] then return false end
+    if finalized==true and ((f[17] and f[17]~=ZERO_GUID and f[17]~=f[1]) or
+        (info and anchored(particles(info),f))) then return false end
     if drag and ok and near then return true,true end
     if finalized==true then return false end
     if not last then return false end
@@ -1659,7 +1691,7 @@ local function flush_dirty()
             if not ready[g] and not discover and not (sampleHeld and g==held) then return end
             local read, reason = pcall(function()
                 local info = v:get()
-                if g==held and g~=ZERO_GUID and objPath(info[F.class]):find("Cable",1,true) then
+                if g==held and g~=ZERO_GUID and objPath(info[F.class]):find("Cable",1,true) and not CFG.isProp(objPath(info[F.class]),objPath(info[F.style])) then
                     local row=split_tab(core_of(info,g))
                     throws.trackDraw(row,held)
                     deferredHeld=g
@@ -1688,7 +1720,7 @@ local function flush_dirty()
                     -- Hierarchy/physics refreshes can suppress a child's hook.
                     -- Recover only finalized attached spans, never held ends.
                     if not objPath(info[F.class]):find("Cable",1,true)
-                        or not info[F.parent] or guidStr(info[F.parent])==ZERO_GUID then return end
+                        or not strand_style(objPath(info[F.style])) then return end
                     local actor=info[F.actor]
                     if not actor or not actor:IsValid() or actor.AttachmentFinalized~=true then return end
                     ready[g]=true
@@ -1800,7 +1832,7 @@ local function flush_dirty()
         refreshing[g] = nil
         if e then
             local f, old = e.fields, cache[g]
-            if not old and f[2]:find("Cable",1,true) then throws.continueDraw(f,now) end
+            if not old and not CFG.isProp(f[2],f[18]) and f[2]:find("Cable",1,true) then throws.continueDraw(f,now) end
             clean_parent(f, present)
             local core = table.concat(f, "\t", 1, 19)
             if retry then
@@ -1863,6 +1895,12 @@ local function install_hooks()
 end
 
 ---------------------------------------------------------------- snapshot on connect
+local function isvalid(o)
+    if o == nil then return false end
+    local ok, v = pcall(function() return o:IsValid() end)
+    return ok and v == true
+end
+
 local function snapshot(initial,key)
     if initial then joinExisting = {} end
     verify_placements(true)  -- restore any active swing before reading the manager
@@ -1877,7 +1915,6 @@ local function snapshot(initial,key)
         mgr.MasterDecorationList:ForEach(function(k, v)
             local read = pcall(function()
                 local g = guidStr(k:get())
-                if initial then joinExisting[g] = true end
                 if g == heldStr then
                     deferredHeld = g
                     return
@@ -1885,11 +1922,25 @@ local function snapshot(initial,key)
                 local info = v:get()
                 local core = core_of(info, g)
                 local fields = capture(info, core)
-                if CFG.isProp(fields[2],fields[18]) and (g == ZERO_GUID or not placed_prop(info, fields)) then return end
-                if hand_preview(fields, getPawn(), info) then return end
+                if g==ZERO_GUID or hand_preview(fields,getPawn(),info) then return end
+                local stale=false
+                if CFG.isProp(fields[2],fields[18]) and not placed_prop(info,fields) then
+                    -- Never tear down a live preview. An orphaned save row
+                    -- has no valid actor and still occupies its GUID.
+                    if not key or town.host() or isvalid(info[F.actor]) then return end
+                    stale=true
+                end
                 if fields[7] == "0.000" and fields[8] == "0.000" and fields[9] == "0.000"
-                    and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then return end
-                entries[#entries + 1] = { g = g, fields = fields }
+                    and fields[13] == "0.000" and fields[14] == "0.000" and fields[15] == "0.000" then
+                    if not key or town.host() or isvalid(info[F.actor]) then return end
+                    stale=true
+                end
+                if initial then joinExisting[g]=true end
+                if key and not town.host() then
+                    local actor=info[F.actor]
+                    stale=stale or not isvalid(actor) or actor.bHidden==true
+                end
+                entries[#entries + 1] = { g = g, fields = fields, stale=stale }
             end)
             if not read then failed = true end
         end)
@@ -1899,7 +1950,10 @@ local function snapshot(initial,key)
     propWatch.twins=propWatch.twins or {}
     local duplicates = prop_duplicates(entries,propWatch.twins)
     for i=#entries,1,-1 do
-        if duplicates[entries[i].g] then table.remove(entries,i) end
+        if duplicates[entries[i].g] then
+            if key and not town.host() then entries[i].stale=true
+            else table.remove(entries,i) end
+        end
     end
 
     -- send parents before children so the other side can attach them correctly
@@ -1993,11 +2047,7 @@ local function step(name, fn)
 end
 
 ---------------------------------------------------------------- held item: what the REMOTE player carries
-local function isvalid(o)
-    if o == nil then return false end
-    local ok, v = pcall(function() return o:IsValid() end)
-    return ok and v == true
-end
+
 
 local function class_name(o)
     local n = nil
@@ -2335,7 +2385,7 @@ local function set_held_wanted(f)
         heldKey = key
         heldDirty,heldRetryAt,heldFailures = true,0,0
         throws.releasedProp=nil
-        if kind=="-" and previous and previous.style=="CandyCane" and isvalid(heldVisual) then
+        if kind=="-" and previous and (previous.style=="CandyCane" or previous.style=="Bauble") and isvalid(heldVisual) then
             -- H can clear the hand while the sender is still verifying
             -- the hit. Hand the visible cane directly to the flight.
             heldRetryAt=os.clock()+.45
@@ -3636,7 +3686,9 @@ throws.props=require("prop_flight")({world=UEHelpers.GetWorld,safe=safeProxy,val
 function throws.propLaunch(f,now)
     if CFG.sync_animation and CFG.held_show then
         local released=throws.releasedProp
-        if released and (now>heldRetryAt or not (f[18] or ""):lower():gsub("[^%w]",""):find("candycane",1,true)) then
+        local family=appearance.variant(f[18]) or appearance.variant(f[2])
+        local cane=(f[18] or ""):lower():gsub("[^%w]",""):find("candycane",1,true)
+        if released and (now>heldRetryAt or released.style~=(cane and "CandyCane" or family)) then
             released=nil
         end
         local duration=throws.props.begin(f,now,puppet,heldWanted or released,heldVisual)
@@ -3651,6 +3703,7 @@ local coats = require("coats")({
 })
 town = require("town")({
     send=send,log=log,split=split_tab,remove=apply_destroy,
+    saved=function(g) return joinExisting[g] end,
     cancel=function(g)
         if cache[g] then return apply_destroy(g) end
         if pending[g] then forgetDecoration(g) end
@@ -3690,8 +3743,9 @@ campaign = require("campaign")({send=send,log=log,valid=isvalid,
 travel.rewards=require("rewards")({send=send,log=log,valid=isvalid,asset=findObj,world=UEHelpers.GetWorld,
     guid=guidStr,collected=progress.collected,
     guest=function()
-        return connected and travel.role=="join" and town.ready() and not pauseProgress
-            and travel.ready and travel.map~="-" and travel.peer==travel.map
+        if pauseProgress then return false end
+        if travel.joining and travel.joining() then return true end
+        return connected and travel.role=="join" and (travel.peer=="-" or travel.map=="-" or travel.peer==travel.map)
     end})
 function travel.character(p)
     return isvalid(p) and class_name(p)=="BP_HolidayCharacter_C"
@@ -3825,8 +3879,8 @@ local function handle(line)
                 remove_puppet()
                 target = nil
                 reset_throws()
-                travel.rewards.reset()
-                campaign.travel()
+                if not town.host() then travel.rewards.reset() end
+                campaign.peerTravel(town.host())
                 if not travel.scenes.peerTravel(travel.map,f[1],town.host(),os.clock()) then
                     travel.scenes.reset()
                 end
@@ -3847,6 +3901,12 @@ local function handle(line)
             return
         end
         if kind=="CAMP2" then
+            if f[1]=="sandbox" or f[1]=="summon" or f[1]=="ping" then
+                if town.ready() and travel.controls then
+                    travel.controls.receive(f,os.clock(),travel.map,travel.peer)
+                end
+                return
+            end
             if f[1]=="burst" then
                 if town.ready() and not pauseProgress then
                     travel.rewards.receive(f,town.host(),travel.map,travel.peer,os.clock())
@@ -4106,6 +4166,10 @@ on_tick = function()
         -- Poll the room and drain packets throughout the intro. Defer the
         -- initial decoration scan and per-frame avatar work until it ends.
         if not connected or travel.opening then
+            if not connected and not travel.opening and travel.soloHost and travel.soloHost() and not pauseProgress then
+                local id=campaign.location()
+                if id~="-" then campaign.tick(now,id,"-",true,true,true) end
+            end
             local guest=travel.role=="join" or (travel.joining and travel.joining())
             pcall(travel.scenes.presentation,now,guest,travel.opening,guest and getPawn() or nil)
             return
@@ -4235,6 +4299,29 @@ do
             if lib:ProjectWorldLocationToWidgetPosition(pc,{X=pos.X,Y=pos.Y,Z=pos.Z+95},screen,true)
                 and screen.X and screen.Y then return {X=screen.X,Y=screen.Y} end
         end
+        -- An unsupported optional control must never disable the room UI.
+        local installed,controls=pcall(function()
+            return require("sandbox")(rooms,{
+                base=BASE,log=log,valid=isvalid,send=send,controller=UEHelpers.GetPlayerController,
+                notify=rooms.notify,host=town.host,fill=campaign.fill,
+                linked=function() return connected and town.ready() and travel.role==rooms.role end,
+                player=function()
+                    if travel.opening or pauseProgress or (connected and not travel.ready) then return end
+                    local pc=UEHelpers.GetPlayerController()
+                    local p=isvalid(pc) and pc:K2_GetPawn()
+                    if travel.character(p) and p~=puppet then
+                        return campaign.location(),p,p["Cinematic Mode"]==true or travel.scenes.busy(os.clock())
+                    end
+                end
+            })
+        end)
+        rooms.location=campaign.location
+        travel.soloHost=function()
+            return rooms.phase=="solo" and rooms.inSession() and rooms.role=="host"
+                and rooms.controls and rooms.controls.enabled
+        end
+        if installed then travel.controls,rooms.controls=controls,controls
+        else log("Room controls unavailable: %s",tostring(controls)) end
         travel.pollLoading=require("room_ui")(rooms,log)
     end)
     if not ok then log("Multiplayer menu unavailable: %s",tostring(reason)) end
@@ -4243,4 +4330,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.5.1")
+log("loaded v1.6.0")

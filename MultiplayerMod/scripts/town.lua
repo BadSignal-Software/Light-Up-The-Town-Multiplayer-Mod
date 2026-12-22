@@ -51,8 +51,9 @@ return function(api)
     local function reconcile(z)
         work,clearing={},{}
         for g,row in pairs(view) do
-            if not z.rows[g] or not api.same(row,z.rows[g]) then clearing[g]=true end
+            if not z.rows[g] or not api.same(row,z.rows[g]) or (z.stale and z.stale[g]) then clearing[g]=true end
         end
+        z.stale=nil
         -- Detach the entire affected subtree before replacing a parent.
         local changed=true
         while changed do
@@ -73,6 +74,10 @@ return function(api)
             local row=table.concat(e.fields,"\t")
             if not decode(row) or rows[e.g] then api.log("invalid or duplicate decoration %s",e.g); return false end
             rows[e.g]=row
+            if role=="join" and e.stale then
+                z.stale=z.stale or {}
+                z.stale[e.g]=true
+            end
         end
         localMap,view,work,clearing=key,rows,{},{}
         if role=="host" then
@@ -83,7 +88,8 @@ return function(api)
             end
             publish(key,z)
         end
-        if z.seeded then reconcile(z) end
+        if z.seeded then reconcile(z)
+        else z.requestAt=os.clock()+2 end
         return true
     end
     function T.resend()
@@ -102,7 +108,8 @@ return function(api)
         local z=zone(localMap)
         -- Before the host first visits, an existing guest decoration must
         -- never become a placement merely because its physics changed.
-        if role=="join" and not z.rows[g] and (view[g] or not row) then return end
+        if role=="join" and not z.rows[g] and (view[g] or not row or
+            (api.saved and api.saved(g))) then return end
         if row and not decode(row) then return end
         -- A confirmed local removal wins over a queued echo of the placement.
         -- Snapshot clearing is performed under the manager's replay guard.
@@ -196,6 +203,10 @@ return function(api)
     function T.step(held)
         if not localMap then return end
         local z=zone(localMap)
+        if role=="join" and not z.seeded and z.requestAt and os.clock()>=z.requestAt then
+            z.requestAt=os.clock()+5
+            T.resend()
+        end
         if role=="host" and next(z.removing) then
             local now=os.clock()
             for g,request in pairs(z.removing) do

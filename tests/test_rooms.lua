@@ -152,6 +152,10 @@ end
 ExecuteInGameThread=function(f) f() end
 RegisterKeyBind=function(k,f) keys[k]=f end
 local saves=0
+package.preload.cheat_ui=assert(loadfile(scripts.."cheat_ui.lua"))
+r.controls={draft=false,keys={cancel=function() end},tick=function() end,
+    owner=function() return r.role=="host" end,toggle=function() r.controls.draft=not r.controls.draft;r.revision=r.revision+1 end,
+    rules={speed=1,sky="auto"},marks={marks={}}}
 local loadingTick=ui(r,function(fmt,msg) if fmt=="rooms: %s" then error(msg) end end)
 local function step(s)
     clock=clock+1
@@ -174,6 +178,10 @@ assert(title[1].visibility==2)
 keys[27]();step()
 assert(title[1].visibility==4 and title[3].visibility==1)
 step("multiplayer")
+step("Cheats")
+step("Cheats for your next room   OFF")
+assert(r.controls.draft)
+step("Multiplayer")
 step("Host game")
 assert(title[1].visibility==2)
 local function checkFill(caption,green)
@@ -197,6 +205,11 @@ for _=1,50 do
     step("Public room     Make private");assert(r.visibility=="private")
 end
 assert(n==built,"toggle created extra widgets")
+step("Private room     Make public")
+local instance=files[dir.."room.live"]:match("^(.-)\t")
+files[dir.."room.status"]=instance.."\tidle\t-\t-\tBean 2\t-\t-\t-\t14\tidle\t-\tprivate\t-"
+step()
+assert(r.visibility=="public","stale helper status erased public selection")
 step("Nametags     ON")
 assert(not r.tags)
 assert(not rooms(dir,error,function() end,function() end).tags,"nametag choice lost")
@@ -235,6 +248,7 @@ step("Back")
 step("Slot 1     Start fresh")
 step("Create room")
 assert(launches==2 and r.phase=="connecting")
+assert(files[dir.."room.command"]:find("\thost\tpublic\t",1,true),"host did not request a public room")
 local new=files[dir.."room.live"]:match("^(.-)\t")
 files[dir.."room.command"]=nil
 files[dir.."room.status"]=new.."\task\thost\t123456\tBean 2\tOtter\t7\t-\t2\trequest\tabcd\tprivate\t-"

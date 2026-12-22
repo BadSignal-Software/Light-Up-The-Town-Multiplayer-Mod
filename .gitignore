@@ -1,5 +1,6 @@
 # Session data and generated diagnostics stay on the player's PC.
 /MultiplayerMod/luttnet_*.txt
+/MultiplayerMod/luttnet.keys
 /MultiplayerMod/room.*
 /MultiplayerMod/room_error.txt
 /MultiplayerMod/room_start_error.txt
