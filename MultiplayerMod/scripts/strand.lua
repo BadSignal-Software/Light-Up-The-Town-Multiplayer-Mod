@@ -54,7 +54,7 @@ function L.lead(w)
 end
 function L.scale(w)
     if L.trim(w.style) then
-        if w.sx<.15 or not w.sy or not w.sz then w.sx,w.sy,w.sz=1,1,1 end
+        if math.min(w.sx or 0,w.sy or 0,w.sz or 0)<.15 then w.sx,w.sy,w.sz=1,1,1 end
         return
     end
     -- A tool can be very small for a few frames as it fades in or out.
@@ -63,6 +63,23 @@ function L.scale(w)
     -- The large and small lanterns share a separate held mesh.
     local s=w.mesh==L.lantern and 1 or .639
     w.sx,w.sy,w.sz=s,s,s
+end
+-- Tinsel items can have an invisible helper slot before the foil. A MID
+-- name is temporary, so also consider the packaged parent from the sender.
+function L.fabric(comp,w,valid,path)
+    local best,rank
+    for i=0,math.min(8,comp:GetNumMaterials())-1 do
+        local mat=comp:GetMaterial(i)
+        if valid(mat) then
+            local slot=w.look and w.look.slots[i]
+            local name=((path(mat) or "").." "..(slot and slot.base or "")):lower()
+            if not name:find("invis") and not name:find("hidden") and not name:find("transparent") then
+                local score=L.trim(name)==w.style and 3 or name:find("foil") and 2 or 1
+                if not rank or score>rank then best,rank=mat,score end
+            end
+        end
+    end
+    return best
 end
 function L.dispose(wire)
     if not wire then return end

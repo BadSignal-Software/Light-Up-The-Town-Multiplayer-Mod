@@ -1,7 +1,7 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.4.9-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.4.10-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -9,21 +9,22 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## What's in LUTTNet 1.4.9
+## What's in LUTTNet 1.4.10
 
-Use **LUTTNet 1.4.9** on both PCs. Keep Mod Manager 1.1.3, Save Manager 1.4.1 and the current relay. Install the entire scripts folder, including `appearance.lua`, `wardrobe.lua` and `prop_flight.lua`.
+Use **LUTTNet 1.4.10** on both PCs. Keep Mod Manager 1.1.3, Save Manager 1.4.1 and the current relay. Install the entire scripts folder, including `appearance.lua`, `wardrobe.lua` and `prop_flight.lua`.
 
-- **Outfits** now send equipped clothing meshes, hats and colours to the other Bean. The starter coat path remains available when the clothing manager is unavailable. Neither player needs to equip the other's outfit.
-- **Props** carry their visible model, scale and supported material colours. Small held presents get a size adjustment. For live throws, a temporary copy arcs to the confirmed landing point. Removing a prop cancels its flight. The guest confirms host deletions against the loaded decoration list.
-- **Tinsel and garland** use the same moving hand attachment and snip controls as string lights. The mod sends the trim material separately. Attached strings wait for their parent prop to finish resizing. Cable checks reject folded curves and accept reversed point order.
+- **Full outfits** include extra clothing layers outside the usual hat and collar slots. An empty slot can no longer cancel the whole outfit message. The remote character keeps its own wardrobe and the local save stays untouched.
+- **Presents** use the visible box when a hidden template exists. The mod sends each axis of its scale and supported wrapping materials, then checks the variant again after placement.
+- **Tinsel** keeps its roll while the game switches between the held tool and a temporary anchor. The line is thicker, skips invisible material slots and can change finish without rebuilding the throw. Garland retains its existing width.
+- **Candy canes** briefly retain the held model while awaiting a confirmed throw. A single visual copy follows the arc towards the latest hit and rotates towards the placed orientation. The normal decoration manager still handles placement and deletion.
 - **Full cheer** shows a gold notice on both screens. The host checks for the game's own coin burst before attempting a missing reward event. Guests only display coin copies. Returning to a full meter should never pay again.
 - **Frame pacing** changes include batching network file writes, fewer diagnostic writes, and a limit on background prop checks per scan.
 
-### Two-PC checks for 1.4.9
+### Two-PC checks for 1.4.10
 
-1. Wear the tree and Santa outfits. Swap hats, change colours, remove a hat and travel. Compare the two views after each step.
-2. Throw contrasting presents and candy canes. Delete one immediately and another after landing. Repeat with roles reversed. Reconnect and check for leftover props.
-3. Hang lights from a snowman, icicle and candy cane. Throw garland and tinsel to two anchors, walk, then snip with **X**. Compare the materials, droop and finished spans.
+1. Wear tree and Santa on opposite PCs, then swap them. Switch one player back to a coat, hat and collar. Check both screens after travel.
+2. Place a flat blue present and a tall green one side by side. Compare shape, size, ribbon and wrapping on both PCs. Throw several candy canes in a row and check the hand, flight and landing for gaps. Repeat as guest and check deletions.
+3. Hold tinsel, throw to two anchors, walk for ten seconds and snip with **X**. Switch to garland and back. Check both the moving end and the finished spans.
 4. Cross 100% on a fresh street, first with a host placement and then with a guest placement on a different street. Expect two notices, one host reward burst, matching visible coins and no duplicate payment on rejoin.
 5. Compare frame times with the previous build while placing decorations in a busy street.
 

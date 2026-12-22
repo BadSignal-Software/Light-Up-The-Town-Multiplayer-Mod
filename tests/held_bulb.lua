@@ -351,7 +351,7 @@ for _,style in ipairs({"Garland","Tinsel"}) do
     env.heldWanted.pin=nil
     env.build_held_visual()
     assert(t.wire.native and t.span.native and t.bridge.native)
-    assert(t.wire.parts[1]:K2_GetRootComponent().CableWidth==(style=="Garland" and 13 or 8))
+    assert(t.wire.parts[1]:K2_GetRootComponent().CableWidth==(style=="Garland" and 13 or 12))
     assert(not t.wire.lamps and not t.span.lamps)
     env.heldWanted.pin=roof
     t.advance(101)

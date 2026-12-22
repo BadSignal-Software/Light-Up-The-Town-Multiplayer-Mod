@@ -7,10 +7,57 @@ return function(api)
         local dir,package,object=p:match("^/Game/([%w_ /%-]+)/([%w_ %-]+)%.([%w_ %-]+)$")
         return package and package==object and
             (dir:match("^Meshes/") or dir:match("^ChristmasTown/") or dir:match("^Materials/")
+            or dir:match("^Clothing/") or dir:match("^Decorations/") or dir:match("^Textures/")
             or dir:match("^Blueprints/Clothing/") or dir:match("^Blueprints/Decorations/")
             or dir:match("^Blueprints/DecorationData/") or dir:match("^Blueprints/Items/"))
     end
     A.pathOK=pathOK
+    -- UE4SS can return either a Lua array or a reflected TArray. Only
+    -- inspect the owner's components, never items attached by other actors.
+    function A.components(actor,kind,visit)
+        local cls=StaticFindObject("/Script/Engine."..kind.."MeshComponent")
+        if not api.valid(cls) then return end
+        local count=0
+        local function inspect(c)
+            if count>=32 then return true end
+            count=count+1
+            pcall(function()
+                if api.valid(c) and c:GetOwner():GetAddress()==actor:GetAddress() then visit(c) end
+            end)
+        end
+        local function scan(list)
+            if type(list.ForEach)=="function" then
+                list:ForEach(function(_,v) return inspect(v:get()) end)
+            else
+                for i=1,math.min(#list,32) do inspect(list[i]) end
+            end
+        end
+        pcall(function() scan(actor:K2_GetComponentsByClass(cls)) end)
+        if count==0 then pcall(function() scan(actor:GetComponentsByClass(cls)) end) end
+    end
+    function A.gift(name)
+        local n=(name or ""):lower()
+        return n:find("present",1,true) or n:find("gift",1,true) or n:find("parcel",1,true)
+    end
+    -- A present can expose a hidden default cube as DecStaticMesh while
+    -- a different box is actually rendered. Choose the visible variant
+    -- on each PC, ignoring decoration helpers and separate bows.
+    function A.box(actor,default)
+        local best,score=default,0
+        local function inspect(c)
+            if not api.valid(c) or c.bVisible==false or c.bHiddenInGame==true then return end
+            local path=api.path(c.StaticMesh)
+            if not pathOK(path) then return end
+            local name=path:match("%.([^%.]+)$"):lower()
+            if name:find("_bow") or name:find("ribbon") or name:find("collision") then return end
+            local rank=(A.gift(name) and 8 or A.gift(path) and 5 or 1)
+                +(name:find("box") and 2 or 0)+(c==default and 1 or 0)
+            if rank>score then best,score=c,rank end
+        end
+        pcall(inspect,default)
+        A.components(actor,"Static",inspect)
+        return best
+    end
     function A.asset(p,kind)
         if not pathOK(p) then return end
         local obj=api.asset(p)
@@ -23,10 +70,11 @@ return function(api)
         local n=name:lower()
         return n:find("colou?r") or n:find("tint") or n:find("ribbon") or n:find("wrap")
             or n:find("pattern") or n:find("variant") or n:find("palette")
-            or n:find("shape") or n:find("style") or n:find("gift")
+            or n:find("shape") or n:find("style") or n:find("gift") or n:find("present")
+            or n:find("paper") or n:find("bow") or n:find("primary") or n:find("secondary")
     end
     local function overrides(mat,out,kind)
-        local rows=mat[kind=="v" and "VectorParameterValues" or "ScalarParameterValues"]
+        local rows=mat[kind=="v" and "VectorParameterValues" or kind=="t" and "TextureParameterValues" or "ScalarParameterValues"]
         if not rows or type(rows.ForEach)~="function" then return end
         rows:ForEach(function(_,ref)
             if #out>=9 then return true end
@@ -36,6 +84,9 @@ return function(api)
             local v=item.ParameterValue
             if kind=="v" then
                 out[#out+1]=string.format("v%s=%.5f,%.5f,%.5f,%.5f",name,v.R,v.G,v.B,v.A or 1)
+            elseif kind=="t" then
+                local p=api.path(v)
+                if pathOK(p) and api.class(v)=="Texture2D" then out[#out+1]="t"..name.."="..p end
             else out[#out+1]=string.format("s%s=%.5f",name,v) end
         end)
     end
@@ -57,6 +108,7 @@ return function(api)
                 local values={}
                 pcall(overrides,mat,values,"v")
                 pcall(overrides,mat,values,"s")
+                pcall(overrides,mat,values,"t")
                 table.sort(values)
                 if pathOK(base) or #values>0 then
                     table.insert(values,1,i..":"..(pathOK(base) and base or "-"))
@@ -65,7 +117,10 @@ return function(api)
             end
         end
         local line=table.concat(chunks,"|")
-        if line~="-" and #line<=4096 then return line end
+        -- An unsupported parameter on a single layer must never make
+        -- the receiving machine reject the entire outfit.
+        if line~="-" and #line<=4096 and A.decode(line) then return line end
+        if pathOK(mesh) then return mesh end
     end
     function A.decode(line)
         if type(line)~="string" or #line>4096 then return end
@@ -79,16 +134,21 @@ return function(api)
             if d.slots[i] then return end
             local m={base=base,params={}}
             for part in chunk:gmatch(";([^;]+)") do
-                local kind,name,data=part:match("^([vs])([^=]+)=(.+)$")
+                local kind,name,data=part:match("^([vst])([^=]+)=(.+)$")
                 if not parameter(name) or #m.params>=9 then return end
-                local a={}
-                for s in data:gmatch("[^,]+") do
-                    local x=tonumber(s)
-                    if not x or not (math.abs(x)<=256) then return end
-                    a[#a+1]=x
+                if kind=="t" then
+                    if not pathOK(data) then return end
+                    m.params[#m.params+1]={name=name,texture=data}
+                else
+                    local a={}
+                    for s in data:gmatch("[^,]+") do
+                        local x=tonumber(s)
+                        if not x or not (math.abs(x)<=256) then return end
+                        a[#a+1]=x
+                    end
+                    if #a~=(kind=="v" and 4 or 1) then return end
+                    m.params[#m.params+1]={name=name,value=kind=="v" and {R=a[1],G=a[2],B=a[3],A=a[4]} or a[1]}
                 end
-                if #a~=(kind=="v" and 4 or 1) then return end
-                m.params[#m.params+1]={name=name,value=kind=="v" and {R=a[1],G=a[2],B=a[3],A=a[4]} or a[1]}
             end
             d.slots[i]=m
         end
@@ -120,7 +180,10 @@ return function(api)
                     end
                 end
                 for _,par in ipairs(slot and slot.params or {}) do
-                    if type(par.value)=="number" then
+                    if par.texture then
+                        local texture=A.asset(par.texture,"Texture2D")
+                        if texture then mid:SetTextureParameterValue(FName(par.name),texture) end
+                    elseif type(par.value)=="number" then
                         mid:SetScalarParameterValue(FName(par.name),par.value)
                     else
                         local channel=par.name:lower():match("colou?r[ _]*0?([123])$")

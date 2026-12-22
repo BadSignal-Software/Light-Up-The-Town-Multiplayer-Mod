@@ -105,3 +105,49 @@ h.receive({"slots","0~-~/Engine/Unsafe.Unsafe"})
 h.tick(6,host,hp)
 assert(hParts[0].skel==armor)
 print("Tree/Santa independent outfits, hat add/remove, RGB, duplicate packets, local pawn and path guards passed")
+
+-- A complete costume can be a manager body plus another skinned layer
+-- rather than one populated mesh per slot. Reproduce an empty visible
+-- slot, an unrelated actor, and a pooled proxy wearing the local outfit.
+local localTree,treeSlots=bean("Unused")
+treeSlots[0].skel=nil
+local suit=component(localTree,"TreeFull",.33)
+local stars=component(localTree,"TreeStars",.87)
+localTree.CustomClothingManager.Mesh_Body=suit
+local function layers(self)
+    return {self.Mesh,treeSlots[0],suit,stars,guest.Mesh}
+end
+localTree.K2_GetComponentsByClass=layers
+local remote,remoteSlots=bean("SantaDefault","Collar")
+local remoteSuit=component(remote,"SantaFull",.9)
+remote.CustomClothingManager.ClothingMesh_Outfit=remoteSuit
+local made={}
+function remote:AddComponentByClass()
+    local c=component(self,"NewLayer",.1)
+    made[#made+1]=c
+    return c
+end
+function remote:K2_GetComponentsByClass()
+    return {ForEach=function(_,visit)
+        for i,c in ipairs(made) do visit(i,{get=function() return c end}) end
+    end}
+end
+local sender,lines=setup()
+local receiver=setup()
+sender.tick(10,localTree,nil)
+assert(#lines==1 and lines[1]:find("TreeFull") and lines[1]:find("TreeStars"))
+assert(not lines[1]:find("Fur") and not lines[1]:find("Unused"))
+pass(lines,receiver)
+receiver.tick(10,guest,remote)
+assert(#made==2 and not remoteSuit.bVisible and not remoteSlots[0].bVisible and not remoteSlots[1].bVisible)
+local byModel={}
+for _,c in ipairs(made) do byModel[c.skel]=c end
+assert(byModel[suit.skel].mat.CustomColor1.R==.33 and byModel[stars.skel].mat.CustomColor1.R==.87)
+receiver.tick(11,guest,remote)
+assert(#made==2 and made[1].bVisible and made[2].bVisible)
+sender.tick(12,guest,nil)
+pass(lines,receiver)
+receiver.tick(12,guest,remote)
+assert(remoteSlots[0].bVisible and remoteSlots[0].skel==gOriginal[0].skel)
+assert(not made[1].bVisible and not made[2].bVisible and remote.Mesh.bVisible and suit.bVisible)
+print("Full costume layers, empty slots, proxy re-use, removal and owner isolation passed")

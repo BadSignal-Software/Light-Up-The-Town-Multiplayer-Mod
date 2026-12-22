@@ -8,27 +8,55 @@ return function(api,entries,readPalette,keys,choices)
         if type(k)~="string" then k=k:ToString() end
         if #k<=48 then return k:match("([%w_]+)$") end
     end
-    local function componentMap(a)
-        local mgr=a.CustomClothingManager
-        if not api.valid(mgr) then
-            local cls=StaticFindObject("/Game/Blueprints/Clothing/CustomClothingManager.CustomClothingManager_C")
-            if api.valid(cls) then mgr=a:GetComponentByClass(cls) end
-        end
-        if not api.valid(mgr) then return end
-        local components={}
-        entries(mgr.SectionToMeshMap,function(k,c)
-            local id=section(k)
-            if id and api.valid(c) and c:GetOwner():GetAddress()==a:GetAddress()
-                and (not api.valid(a.Mesh) or c:GetAddress()~=a.Mesh:GetAddress()) then
-                components[id]=c
-            end
-        end)
-        return components
-    end
     local function meshPath(c)
         local ok,obj=pcall(function() return c:GetSkeletalMeshAsset() end)
-        if not ok or not api.valid(obj) then obj=c.SkeletalMeshAsset end
+        if not ok or not api.valid(obj) then pcall(function() obj=c.SkeletalMeshAsset end) end
+        if not api.valid(obj) then pcall(function() obj=c.SkeletalMesh end) end
         return api.path(obj)
+    end
+    local function componentMap(a,created)
+        local mgr
+        pcall(function() mgr=a.CustomClothingManager end)
+        if not api.valid(mgr) then
+            local cls=StaticFindObject("/Game/Blueprints/Clothing/CustomClothingManager.CustomClothingManager_C")
+            if api.valid(cls) then pcall(function() mgr=a:GetComponentByClass(cls) end) end
+        end
+        local components,seen={},{}
+        if api.valid(a.Mesh) then seen[a.Mesh:GetAddress()]=true end
+        for _,c in pairs(created or {}) do if api.valid(c) then seen[c:GetAddress()]=true end end
+        local function include(id,c)
+            if not id or not api.valid(c) or seen[c:GetAddress()] or
+                c:GetOwner():GetAddress()~=a:GetAddress() then return end
+            components[id],seen[c:GetAddress()]=c,true
+        end
+        if api.valid(mgr) then
+            pcall(function()
+                entries(mgr.SectionToMeshMap,function(k,c)
+                    pcall(function() include(section(k),c) end)
+                end)
+            end)
+            for _,name in ipairs({"Mesh_Body","ClothingMesh_Body","Mesh_Outfit","ClothingMesh_Outfit"}) do
+                pcall(function() include("body_"..name,mgr[name]) end)
+            end
+        end
+        -- Full outfits can use additional skinned pieces outside the
+        -- section map. Never include the animated base mesh or a tool.
+        local other={}
+        look.components(a,"Skeletal",function(c)
+            if seen[c:GetAddress()] then return end
+            local path=meshPath(c)
+            if not look.pathOK(path) then return end
+            local name=path:lower()
+            if name:find("/clothing/") or name:find("/outfits?/") or name:find("/costumes?/") then
+                other[#other+1]={id=c:GetAddress(),c=c}
+            end
+        end)
+        -- Mesh paths change when we dress a proxy. Keep its component
+        -- order stable across those swaps.
+        table.sort(other,function(x,y) return x.id<y.id end)
+        for i,part in ipairs(other) do include("layer_"..i,part.c) end
+        if not api.valid(mgr) and not next(components) and not created then return end
+        return components
     end
     local function selected()
         local save=FindFirstOf("GameInstance_LUTT_C").CurrentUserSave
@@ -64,11 +92,11 @@ return function(api,entries,readPalette,keys,choices)
         local rows={}
         for id,c in pairs(parts) do
             local path=meshPath(c)
-            if c.bVisible~=false and c.bHiddenInGame~=true then
-                if not look.pathOK(path) then return end
-                local encoded=look.capture(c,path)
-                if not encoded then return end
-                rows[#rows+1]=id.."~"..(ok and palette[id] or "-").."~"..encoded
+            -- An unused slot can still have a visible component with no
+            -- skeletal asset. It must not cancel the entire costume packet.
+            if c.bVisible~=false and c.bHiddenInGame~=true and look.pathOK(path) then
+                local good,encoded=pcall(look.capture,c,path)
+                rows[#rows+1]=id.."~"..(ok and palette[id] or "-").."~"..(good and encoded or path)
             end
         end
         if #rows==0 or #rows>12 then return end
@@ -140,14 +168,17 @@ return function(api,entries,readPalette,keys,choices)
         if c.bHiddenInGame then c:SetHiddenInGame(false,false) end
         if c.bVisible==false or not record then c:SetVisibility(true,false) end
         local address=c:GetAddress()
-        if record and record.id==address and record.key==d.key and look.matches(c,record.materials) then return end
+        if record and record.id==address and record.key==d.key and look.matches(c,record.materials) then return true end
         local mats=look.materials(c,d,d.colors)
         if mats then applied[id]={id=address,key=d.key,materials=mats} end
+        -- A texture can finish streaming later than its mesh. Retry the
+        -- texture next poll without wearing both outfits in the meantime.
+        return true
     end
     function W.apply(proxy,pawn)
         if not wanted or not api.valid(proxy) or not api.safe(proxy) or proxy:GetAddress()==pawn:GetAddress() then return end
         if owner~=proxy:GetAddress() then owner,applied,extra=proxy:GetAddress(),{},{} end
-        local parts=componentMap(proxy)
+        local parts=componentMap(proxy,extra)
         if not parts then return end
         for id,c in pairs(extra) do
             if not api.valid(c) then extra[id]=nil
@@ -157,9 +188,9 @@ return function(api,entries,readPalette,keys,choices)
         -- A partial load must not leave Bean without the existing outfit.
         local ready=true
         for id,d in pairs(wanted.slots) do
-            local ok,err=pcall(dress,proxy,id,parts[id],d)
-            if not ok or not applied[id] or applied[id].key~=d.key then ready=false end
-            if not ok and W.warned~=err then W.warned=err;api.log("outfit slot %s: %s",id,tostring(err)) end
+            local ok,result=pcall(dress,proxy,id,parts[id],d)
+            if not ok or not result then ready=false end
+            if not ok and W.warned~=result then W.warned=result;api.log("outfit slot %s: %s",id,tostring(result)) end
         end
         if not ready then return end
         for id,c in pairs(parts) do

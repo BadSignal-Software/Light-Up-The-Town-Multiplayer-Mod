@@ -30,7 +30,7 @@ local present,cane,other=mesh("Gift_Long"),mesh("CandyCane"),mesh("Gift_Short")
 local base=obj("MaterialInstanceConstant","/Game/Meshes/Decorations/MI_Box.MI_Box")
 assets[base.path]=base
 function StaticFindObject(path)
-    if path=="/Script/Engine.StaticMeshActor" then return obj("Class",path) end
+    if path=="/Script/Engine.StaticMeshActor" or path=="/Script/Engine.StaticMeshComponent" then return obj("Class",path) end
     return assets[path]
 end
 local function comp(model)
@@ -52,6 +52,7 @@ local function comp(model)
         assert(m==base and i==0)
         self.mat=obj("MaterialInstanceDynamic","/Engine/Transient.New")
         function self.mat:SetVectorParameterValue(k,v) self[k]=v end
+        function self.mat:SetTextureParameterValue(k,v) self[k]=v end
         return self.mat
     end
     function c:K2_GetComponentScale() return self.scale or {X=1,Y=2,Z=.8} end
@@ -65,6 +66,7 @@ function world:SpawnActor(_,pos)
     function a:SetActorEnableCollision(v) assert(v==false) end
     function a:SetActorScale3D(s) self.scale=s end
     function a:K2_SetActorLocation(p) self.pos=p end
+    function a:K2_SetActorLocationAndRotation(p,r) self.pos,self.rot=p,r end
     function a:K2_DestroyActor() self.dead=true end
     actors[#actors+1]=a
     return a
@@ -94,10 +96,42 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     assert(first==remote.DecStaticMesh.mat)
     assert(not appearance.decode("/Game/../Unsafe.Unsafe"))
     assert(not appearance.decode("/Game/Meshes/Gift.Gift|0:-;vRibbonColor=1,2,3,10000"))
+    assert(not appearance.decode("/Game/Meshes/Gift.Gift|0:-;tWrappingPaper=/Engine/Transient.Invalid"))
+    -- Matching a hidden template would report success but leave the default
+    -- green cube in the world. Only the visible styled box should change.
+    local function variant(actor,model,scale)
+        local box=comp(model)
+        box.scale=scale
+        function box:GetOwner() return actor end
+        actor.DecStaticMesh=comp(other)
+        actor.DecStaticMesh.bVisible=false
+        function actor:K2_GetComponentsByClass() return {self.DecStaticMesh,box} end
+        return box
+    end
+    local flat=variant(source,present,{X=1.2,Y=.55,Z=.16})
+    local cube=variant(remote,other,{X=1,Y=1,Z=1})
+    local paper=obj("Texture2D","/Game/Textures/Props/T_Wrap.T_Wrap")
+    local oldFind=StaticFindObject
+    StaticFindObject=function(path) if path==paper.path then return paper end return oldFind(path) end
+    flat.mat.TextureParameterValues={ForEach=function(_,visit)
+        visit(0,{get=function() return {ParameterInfo={Name={ToString=function() return "WrappingPaper" end}},
+            ParameterValue=paper} end})
+    end}
+    local class="/Game/Blueprints/Decorations/Props/Present/BP_Decoration_Present.BP_Decoration_Present_C"
+    local gift={table.unpack(f)}
+    gift[2]=class
+    local captured=capture({[F.actor]=source},table.concat(gift,"\t",1,19))
+    assert(captured[22]:find("WrappingPaper") and captured[21]:find("0.1600",1,true))
+    match_prop(remote,captured)
+    assert(cube.StaticMesh==present and cube.mat.WrappingPaper==paper)
+    assert(cube.scale.X==1.2 and cube.scale.Y==.55 and cube.scale.Z==.16)
+    assert(remote.DecStaticMesh.StaticMesh==other and remote.DecStaticMesh.bVisible==false)
+    assert(not CFG.isProp("/Game/Blueprints/Cables/BP_Decoration_Cable.BP_Decoration_Cable_C"))
     puppet=bean
     local now=10
     os.clock=function() return now end
     source.DecStaticMesh=comp(cane)
+    f[18]="/Game/Blueprints/Decorations/Props/CandyCane/DS_Prop_CandyCane.DS_Prop_CandyCane"
     f[21],f[22]=prop_visual(source,"CandyCane")
     queue_upsert(f,false,true)
     local delay=pending[id].due-now
@@ -108,12 +142,44 @@ local function variants(present,cane,other,comp,obj,bean,actors)
     local a=actors[1]
     assert(a.StaticMeshComponent.StaticMesh==cane and math.abs(a.pos.X-200)<.01 and a.pos.Z>65)
     assert(a.scale.Y==2)
+    assert(a.rot.Pitch<0 and not a.dead)
+    local halfway=a.pos.X
+    f[7]=450
+    now=now+delay/2
+    queue_upsert(f,false,true)
+    throws.props.tick(now,false)
+    assert(a.pos.X==halfway and #actors==1,"refined hit restarted the flight")
     throws.props.tick(now+delay+.05,false)
-    assert(a.pos.X==400 and a.pos.Z==65)
+    assert(a.pos.X==450 and a.pos.Z==65 and math.abs(a.rot.Pitch)<.01)
+    assert(not throws.props.handoff(id,nil) and not a.dead)
+    assert(not throws.props.handoff(id,remote) and not a.dead)
+    remote.DecStaticMesh.bVisible=true
+    assert(throws.props.handoff(id,remote) and a.dead)
     forgetDecoration(id)
     assert(a.dead and not pending[id])
     queue_upsert(f,true,false)
     assert(#actors==1,"snapshot launched a prop")
+    forgetDecoration(id)
+    set_held_wanted({"S",cane.path,.5,.5,.5,"ObjectRight","None",0,0,0,0,0,0,"","CandyCane"})
+    heldVisual=obj("StaticMeshActor","hand")
+    local hand=heldVisual
+    function hand:K2_GetActorLocation() return {X=10,Y=0,Z=65} end
+    function hand:K2_DestroyActor() self.dead=true end
+    set_held_wanted({"-"})
+    update_held_visual()
+    assert(not hand.dead,"empty hand packet caused a gap before the release")
+    now=now+.15
+    queue_upsert(f,false,true)
+    update_held_visual()
+    assert(hand.dead and #actors==2 and actors[2].pos.X==10 and actors[2].scale.X==.5)
+    local x=10
+    for frame=1,9 do
+        throws.props.tick(now+(pending[id].due-now)*frame/10,false)
+        assert(not actors[2].dead and actors[2].pos.X>x and actors[2].pos.X<450)
+        x=actors[2].pos.X
+    end
+    forgetDecoration(id)
+    assert(actors[2].dead,"delete during flight left a visual actor")
     local curve={[7]=0,[8]=0,[9]=0,[13]=200,[14]=0,[15]=0,[16]=225}
     assert(stable_curve("200,0,0|100,0,-45|0,0,0",curve)=="0,0,0|100,0,-45|200,0,0")
     assert(not stable_curve("0,0,0|360,0,20|40,0,-200|200,0,0",curve))
@@ -134,6 +200,72 @@ local function variants(present,cane,other,comp,obj,bean,actors)
         h[16]="cut";set_held_wanted(h)
         assert(not heldWanted.pin)
     end
+    -- Exercise the actual held sender, including a manager-only anchor,
+    -- a disappearing EquippedItem and a late change to the foil material.
+    reset_throws()
+    connected,connectedAt=true,0
+    CFG.held_trace=false
+    local messages={}
+    send=function(line) messages[#messages+1]=line end
+    local pawn={CurrentHeldDecoration=parseGuid(ZERO_GUID)}
+    getPawn=function() return pawn end
+    local function material(name) return obj("MaterialInstanceConstant","/Game/Materials/Trim/"..name.."."..name) end
+    local foil,hidden=material("TinselFoil"),material("Invisible")
+    local roll=obj("StaticMesh","/Game/Meshes/Trim/Held Tinsel.Held Tinsel")
+    local visible=comp(roll)
+    local tip=comp(obj("StaticMesh",strand.bulb))
+    local tool=obj("BP_Item_Cable_Tinsel_C","tool")
+    function tool:GetFName() return {ToString=function() return "trimtool" end} end
+    function tool:K2_GetRootComponent() return tip end
+    function tool:K2_GetComponentsByClass() return {tip,visible} end
+    function visible:GetOwner() return tool end
+    function tip:GetOwner() return tool end
+    function visible:GetNumMaterials() return 2 end
+    function visible:GetMaterial(i) return i==0 and hidden or foil end
+    visible.scale={X=.72,Y=.72,Z=.72}
+    pawn.CurrentDecorationASS=obj("DataAsset","/Game/Blueprints/DecorationData/Cables/DS_Tinsel.DS_Tinsel")
+    pawn.EquippedItem=tool
+    local function read()
+        now=now+1
+        send_held(pawn)
+        local line=assert(table.remove(messages,1),"missing hand update")
+        assert(#messages==0)
+        local cols=split_tab(line)
+        assert(table.remove(cols,1)=="H")
+        set_held_wanted(cols)
+        return heldWanted
+    end
+    local h=read()
+    assert(h.style=="Tinsel" and h.mesh==roll.path and h.sx==.72)
+    assert(strand.fabric(visible,h,isvalid,objPath)==foil)
+    local key=heldKey
+    foil=material("TinselFoilRed")
+    assert(read().look.slots[1].base==foil.path and heldKey==key,"recolour rebuilt the tool")
+    throws.draw={id=id,X=350,Y=40,Z=90}
+    visible.scale.Z=.001
+    assert(read().sz==.72 and heldKey==key)
+    pawn.CurrentHeldDecoration=parseGuid(id)
+    pawn.EquippedItem=nil
+    local anchor=obj("BP_Decoration_Cable_C","anchor")
+    getMgr=function() return {MasterDecorationList={ForEach=function(_,visit)
+        visit({get=function() return parseGuid(id) end},{get=function() return {[F.actor]=anchor} end})
+    end}} end
+    assert(describe_held(pawn)==heldDesc)
+    for i=1,3 do
+        throws.draw.X=throws.draw.X+5
+        assert(read().pin.X==throws.draw.X and heldKey==key)
+    end
+    pawn.CurrentHeldDecoration=parseGuid(ZERO_GUID)
+    assert(read().pin and heldKey==key)
+    pawn.EquippedItem=tool
+    visible.scale.Z=.72
+    throws.snip=true
+    assert(not read().pin and heldKey==key)
+    pawn.EquippedItem=nil
+    pawn.CurrentDecorationASS=nil
+    now=now+1
+    send_held(pawn)
+    assert(not read(),"unequipping left a ghost roll")
     print("PASS prop look/flight, no duplicate or snapshot throws, cable shape, prop anchors, trim hand and snip")
 end
 return variants
