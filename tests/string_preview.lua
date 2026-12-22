@@ -17,7 +17,7 @@ env=setmetatable({
         return true
     end
 },{__index=_G})
-local queue,step=assert(load(extract("queue_upsert").."\n"..extract("process_pending")..
+local queue,step=assert(load(extract("strand_style").."\n"..extract("queue_upsert").."\n"..extract("process_pending")..
     "\nreturn queue_upsert,process_pending","queue","t",env))()
 local function cable(g,par,x,mode)
     return {g,"BP_Decoration_Cable_C",0,0,0,1,10,0,0,1,1,1,x,0,0,500,par,

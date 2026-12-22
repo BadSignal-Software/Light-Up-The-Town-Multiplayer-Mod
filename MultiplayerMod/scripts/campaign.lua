@@ -4,11 +4,18 @@ return function(api)
     local due,known,wanted,cheer,shown,joined
     local lastState,remoteState,lastValue,nextMeter
     local heartbeat,handshake,ready,flagDue
+    local under,celebrated,pendingReward
+    local function celebrate()
+        if celebrated then return end
+        celebrated=true
+        if api.notify then api.notify("100% CHEER!") end
+    end
     local function clearMeter()
         lastState,remoteState,lastValue,nextMeter=nil,nil,nil,0
         cheer,shown,joined=nil,false,false
         heartbeat,handshake,ready,flagDue=0,0,false,0
         C.unlocked,C.full=nil,false
+        under,celebrated,pendingReward=false,false,nil
     end
     function C.reset()
         clearMeter()
@@ -35,6 +42,8 @@ return function(api)
         if f[1]=="complete" and host and id==key and peer==key then return end
         if f[1]=="unlock" or f[1]=="complete" then
             wanted[f[1].."\t"..id]=wanted[f[1].."\t"..id] or { }
+        elseif f[1]=="celebrate" and not host and id==key and peer==key then
+            celebrate()
         elseif f[1]=="meterstatus" and host and id==key and peer==key then
             local state=name(f[3])
             if state and state~=remoteState then
@@ -94,6 +103,31 @@ return function(api)
     local function visible(ui)
         return ui:IsVisible()
     end
+    -- A replicated placement may update the meter without going through
+    -- the local input handler. Give the native event time to run first.
+    -- Do not call MarkLocationComplete, grant currency, or replay on login.
+    local function finishReward(ui,key,now)
+        if not pendingReward or now<pendingReward or not api.rewardSeen then return end
+        local save=current()
+        if not save then return end
+        local done=false
+        save.CompletedFlags:ForEach(function(_,v)
+            if name(v:get())=="Completed_"..key then done=true end
+        end)
+        pendingReward=nil
+        if done or api.rewardSeen() then return end
+        local handler
+        ui:GetClass():ForEachFunction(function(fn)
+            local method=fn:GetFName():ToString()
+            if method~="CheckCheerEvent" then return end
+            local empty=true
+            fn:ForEachProperty(function() empty=false;return true end)
+            if empty then handler=method end
+        end)
+        if handler then
+            ui[handler](ui)
+        elseif api.log then api.log("No parameterless full-cheer handler on this HUD") end
+    end
     local function syncMeter(key,host,now)
         if host and not remoteState then return "awaiting-guest" end
         if not host then
@@ -111,12 +145,20 @@ return function(api)
             local flag=(visible(ui) or C.unlocked or n>=1) and "show" or "wait"
             joined=flag=="show"
             C.full=n==1 and joined
+            if n<1 and joined then under=true end
+            if under and C.full and not celebrated and key~="TutHome" then
+                celebrate()
+                api.send("CAMP2\tcelebrate\t"..key)
+                pendingReward=now+1.25
+            end
+            if C.full then finishReward(ui,key,now) end
             if lastValue~=n or lastState~=flag or now>=heartbeat then
                 api.send("CAMP2\tmeter\t"..key.."\t"..tostring(n).."\t"..flag)
                 lastValue,heartbeat=n,now+1
             end
             return flag
         end
+        if cheer<1 then under=true elseif under and key~="TutHome" then celebrate() end
         -- Display data only. CheckCheerEvent would run the local reward path.
         if n~=cheer then ui.CurrentCheerFraction=cheer end
         if not joined then

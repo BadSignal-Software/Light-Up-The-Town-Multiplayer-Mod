@@ -8,7 +8,7 @@ return function(api)
     end
     function R.reset()
         for _,v in pairs(visuals) do destroy(v) end
-        R.full=false
+        R.full,R.observed=false,false
         R.tracked,R.warned={},nil
         visuals,nextScan,refresh,last,frame,expires,burstUntil={},0,0,"",nil,0,0
     end
@@ -20,6 +20,7 @@ return function(api)
         if not api.valid(actor) then return end
         if not actor:GetFullName():match(":PersistentLevel%.BP_CoinExplosion_C_%d+$") then return end
         if not api.guest() then
+            R.observed=true
             nextScan,burstUntil=0,os.clock()+5
             return
         end
@@ -66,13 +67,14 @@ return function(api)
             end
         end
         R.tracked=seen
+        if #rows>0 and R.full then R.observed=true end
         table.sort(rows)
         local data=table.concat(rows,";")
         if data~=last or (data~="" and now>=refresh) then
             api.send("CAMP2\tburst\t"..key.."\t"..(data~="" and data or "-"))
             last,refresh=data,now+0.75
         end
-        nextScan=now+(now<burstUntil and 0.08 or data~="" and 0.25 or 1)
+        nextScan=now+(now<burstUntil and 0.1 or data~="" and 0.4 or 10)
     end
     function R.receive(f,host,key,peer,now)
         if host or key=="-" or key~=peer or key~=f[2] or #f~=3 or #f[3]>8192 then return end

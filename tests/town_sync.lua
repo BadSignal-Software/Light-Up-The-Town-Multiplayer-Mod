@@ -84,6 +84,24 @@ do
         assert(#yops==0)
     end
 end
+-- Host removes a prop while an old guest physics edit is in flight.
+do
+    local x,xwire,xops=client("host")
+    local y,ywire,yops=client("join")
+    deliver(xwire,y);deliver(ywire,x)
+    x.enter("A",{});y.enter("A",{});deliver(xwire,y)
+    x.edit(p.g,p.row)
+    deliver(xwire,y);finish(y)
+    y.edit(p.g,entry(1,nil,50).row)
+    x.edit(p.g,nil)
+    deliver(ywire,x);finish(x)
+    assert(#xops==0,"late guest edit restored the host prop")
+    deliver(xwire,y);finish(y)
+    assert(yops[2]=="-"..p.g and #ywire==1)
+    deliver(ywire,x)
+    y.edit(p.g,p.row);deliver(ywire,x);finish(x)
+    assert(xops[1]=="+"..p.g,"acknowledged GUID should be reusable")
+end
 local function list(...)
     local values={...}
     values.ForEach=function(self,cb)

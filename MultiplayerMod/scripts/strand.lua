@@ -14,11 +14,17 @@ function L.point(p)
         return {X=p.X,Y=p.Y,Z=p.Z}
     end
 end
+function L.trim(name)
+    if type(name)~="string" then return end
+    local key=name:lower()
+    if key:find("garland",1,true) then return "Garland" end
+    if key:find("tinsel",1,true) then return "Tinsel" end
+end
 function L.style(pawn,path)
     -- Some tools reuse the same mesh and GUID after an inventory change.
     local asset=pawn.CurrentDecorationASS
     local name=path(asset) or ""
-    return name:match("/StringLights/DS_StringLight_([%w_]+)%.")
+    return L.trim(name) or name:match("/StringLights/DS_StringLight_([%w_]+)%.")
 end
 function L.colors(actor)
     -- The item blueprint exposes its colour array before the dynamic
@@ -38,6 +44,7 @@ function L.colors(actor)
     return table.concat(palette,"|")
 end
 function L.lead(w)
+    if L.trim(w.style) then return "/Engine/BasicShapes/Sphere.Sphere",4.5 end
     if w.mesh==L.lantern then
         local name=w.style=="LanternSmall" and "LanternSmall" or "LanternLarge"
         return lunar..name.."."..name, name=="LanternSmall" and 8 or 12
@@ -46,6 +53,10 @@ function L.lead(w)
     return L.bulb,10.6
 end
 function L.scale(w)
+    if L.trim(w.style) then
+        if w.sx<.15 or not w.sy or not w.sz then w.sx,w.sy,w.sz=1,1,1 end
+        return
+    end
     -- A tool can be very small for a few frames as it fades in or out.
     -- Never let that temporary transform replace the stable equipped size.
     -- HeldCableSK uses the same equipped size for all its materials.
@@ -79,7 +90,7 @@ local function tether(world,from,neon,api)
         c:SetMobility(2)
         c:SetCollisionEnabled(0)
         c.bEnableCollision=false
-        c.CableWidth=neon and 4.3 or 3.8
+        c.CableWidth=api.width or (neon and 4.3 or 3.8)
         c.CableLength=70
         c.bAttachStart=true
         c.bAttachEnd=true
@@ -88,7 +99,7 @@ local function tether(world,from,neon,api)
         assert(api.valid(api.start) and api.class(api.start):find("Component",1,true))
         assert(actor:K2_AttachToComponent(api.start,api.socket,2,2,1,false)~=false)
         c:SetAttachEndToComponent(api.tip,api.none)
-        local mat=api.asset(neon and tube or black)
+        local mat=api.fabric or api.asset(neon and tube or black)
         if api.valid(mat) then c:SetMaterial(0,mat) end
         return {parts={actor},native=true,length=70,drive=api.drive}
     end)
@@ -105,11 +116,11 @@ function L.make(world,from,neon,api)
     local wire={parts={}}
     local ok,err=pcall(function()
         local shape=api.asset("/Engine/BasicShapes/Cylinder.Cylinder")
-        local material=api.asset(neon and tube or black)
+        local material=api.fabric or api.asset(neon and tube or black)
         if not api.valid(material) then material=api.asset("/Game/Meshes/Decorations/M_CableBase.M_CableBase") end
         local cls=api.carrier
         assert(api.valid(cls) and api.valid(shape) and api.class(shape)=="StaticMesh" and api.valid(material))
-        local width=neon and 0.043 or 0.038
+        local width=api.width and api.width/100 or neon and 0.043 or 0.038
         wire.width=width
         for i=1,8 do
             local a=world:SpawnActor(cls,from,{Pitch=0,Yaw=0,Roll=0})

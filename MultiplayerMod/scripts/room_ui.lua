@@ -625,8 +625,9 @@ return function(R,log)
             toast,toastHost,toastMsg=nil,nil,nil
             if dest then
                 local bg=box(dest,cream,5,5,28)
-                local inner=box(dest,"B5DDD7",22,10,23)
-                inner:SetContent(text(dest,msg,18,ink))
+                local cheer=msg=="100% CHEER!"
+                local inner=box(dest,cheer and "FFD579" or "B5DDD7",22,10,23)
+                inner:SetContent(text(dest,msg,cheer and 25 or 18,ink))
                 bg:SetContent(inner)
                 bg:SetVisibility(3)
                 attach(dest,bg,"toast")
