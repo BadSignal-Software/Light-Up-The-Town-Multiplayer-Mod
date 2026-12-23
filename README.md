@@ -2,8 +2,9 @@
 
 THE ORIGINAL Light Up The Town Multiplayer Mod
 
-**This repository has been worked on since october we did not copy anyone. the other guy who also had the same idea has only worked on his for couple weeks while ours has been hard work for 3 months we have decided since his is released we will stop working on our one his has better syncing and decorations**
+**This repository has been worked on since october we did not copy anyone. The other guy who also had the same idea has only worked on his for couple weeks while ours has been hard work for 3 months we have decided since his is released we will stop working on our one his has better syncing and decorations**
 
+> **Inspiration** We took some ideas from another multiplayer mod, I will attatch the link for you to check his out. https://github.com/the-pravus/Light-Up-The-Town-Coop
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
 [![Version](https://img.shields.io/badge/Version-v1.6.1-blue)](#)
