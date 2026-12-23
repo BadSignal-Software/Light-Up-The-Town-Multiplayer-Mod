@@ -548,17 +548,29 @@ return function(R,log)
         label("self",player(R.name.." (you)",R.role=="host",R.ping))
         label("peer",R.peer=="-" and "Waiting for a friend" or player(R.peer,R.role~="host",R.remotePing))
     end
-    local tag,tagHost,tagName
+    local tag,tagHost,tagName,tagVisible
     local function nametag()
-        local p=R.phase=="playing" and R.tags and not menu and R.position and R.position()
-        if not p then
-            if tag then remove(tag);tag=nil end
+        local active=R.phase=="playing" and R.tags and not menu and R.peer~="-"
+        if not active then
+            if tag then remove(tag) end
+            tag,tagHost,tagName,tagVisible=nil,nil,nil,nil
             return
         end
+        local p
+        if R.position then
+            local ok,pos=pcall(R.position)
+            if ok then p=pos end
+        end
         local w=resolve(tag)
+        -- Projection can fail for a single frame or while the peer is
+        -- outside the camera. Hide the existing widget instead of rebuilding it.
+        if not p then
+            if w and tagVisible~=false then w:SetVisibility(1);tagVisible=false end
+            return
+        end
         if not w or tagName~=R.peer or not resolve(tagHost) then
             if w then remove(tag) end
-            tag=nil
+            tag,tagHost,tagName,tagVisible=nil,nil,nil,nil
             local hud=find("UI_PlayerHUD_C")
             if not hud then return end
             local root=new(hud,"CanvasPanel")
@@ -570,10 +582,14 @@ return function(R,log)
             local slot=root:AddChild(badge)
             slot:SetAutoSize(true)
             slot:SetAlignment({X=0.5,Y=1})
-            tag,tagHost,tagName=path(root),path(badge),R.peer
+            tag,tagHost,tagName,tagVisible=path(root),path(badge),R.peer,true
+            w=root
         end
         local badge=resolve(tagHost)
-        if badge then badge.Slot:SetPosition(p) end
+        if badge then
+            badge.Slot:SetPosition(p)
+            if not tagVisible and w then w:SetVisibility(4);tagVisible=true end
+        end
     end
     local overlays={}
     local function dismiss(id)
