@@ -1,5 +1,10 @@
 # Light Up The Town - Multiplayer Mod (Lutt-Net) 💡🌐
 
+THE ORIGINAL Light Up The Town Multiplayer Mod
+
+**This repository has been worked on since october we did not copy anyone. the other guy who also had the same idea has only worked on his for couple weeks while ours has been hard work for 3 months we have decided since his is released we will stop working on our one his has better syncing and decorations**
+
+
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
 [![Version](https://img.shields.io/badge/Version-v1.6.0-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
