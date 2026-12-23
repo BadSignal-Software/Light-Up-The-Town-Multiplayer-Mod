@@ -6,7 +6,7 @@ THE ORIGINAL Light Up The Town Multiplayer Mod
 
 
 [![Status](https://img.shields.io/badge/Status-Beta%20Development-yellow)](#)
-[![Version](https://img.shields.io/badge/Version-v1.6.0-blue)](#)
+[![Version](https://img.shields.io/badge/Version-v1.6.1-blue)](#)
 [![Engine](https://img.shields.io/badge/Engine-Unreal%20Engine%204%2F5-informational)](#)
 [![Build Stability](https://img.shields.io/badge/Current%20Build-Playable%20%28Beta%29-green)](#)
 
@@ -14,7 +14,11 @@ A multiplayer modification for **Light Up The Town**, created by **ShadowCanvas8
 
 > **Beta build.** Occasional crashes and sync issues are possible. Use separate test saves while trying rooms.
 
-## LUTTNet 1.6.0 multiplayer test build
+## LUTTNet 1.6.1 multiplayer test build
+
+This draft targets nametag flicker when camera projection briefly fails and consecutive light throws when the previous placement is still being acknowledged. Menu styling and relay protocol are unchanged. Live two-PC verification and regression tests are pending; the remaining decoration, cheer and cheat improvements are not claimed as complete.
+
+### Previous 1.6.0 changes
 
 Update the entire mod on **both PCs**. Disable the standalone **LUTTTestMenu** first so its old hotkeys cannot run alongside the integrated controls. No Pi relay update is required. Keep a backup and use a disposable multiplayer slot. This build has automated coverage with simulated game objects and still needs a two-PC playthrough.
 

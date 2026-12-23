@@ -1,4 +1,4 @@
--- LUTTNet v1.6.0 - Light Up The Town (UE4SS Lua)
+-- LUTTNet v1.6.1 - Light Up The Town (UE4SS Lua)
 -- Syncs: decoration place / edit / delete / swap, plus a puppet for the remote player.
 -- Transport: appends lines to luttnet_out.txt, polls luttnet_in.txt (RoomClient.cs or the legacy TCP bridge).
 
@@ -2812,12 +2812,15 @@ function throws.advance(now,hidden)
     elseif aim and now>=aim.at then
         throws.aim=nil
         local done=throws.flight
-        if done and done.landed and not done.id and now-aim.at<.3 then
+        -- A new cast can start before the preceding placement is acknowledged.
+        -- If the sender has already advanced the held anchor, retire only the
+        -- visual flight; the independent placement queue still owns the old span.
+        if done and done.landed and now-aim.at<.3 then
             local pin=heldWanted and heldWanted.pin
             if pin and (pin.X-done.toX)^2+(pin.Y-done.toY)^2+(pin.Z-done.toZ)^2<100^2 then
                 gripBulb:K2_SetActorLocation({X=pin.X,Y=pin.Y,Z=pin.Z},false,{},true)
                 throws.pinned,throws.flight=pin,nil
-            elseif not pin then throws.land() end
+            elseif not pin and not done.id then throws.land() end
         end
         if now-aim.at<.3 and not throws.flight then
             throws.launch({false,[13]=aim.p.X,[14]=aim.p.Y,[15]=aim.p.Z},now)
@@ -4296,8 +4299,13 @@ do
             local lib=StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary")
             local pos=puppet:K2_GetActorLocation()
             local screen={}
+            if not isvalid(lib) then return end
             if lib:ProjectWorldLocationToWidgetPosition(pc,{X=pos.X,Y=pos.Y,Z=pos.Z+95},screen,true)
-                and screen.X and screen.Y then return {X=screen.X,Y=screen.Y} end
+                and type(screen.X)=="number" and type(screen.Y)=="number"
+                and screen.X==screen.X and screen.Y==screen.Y
+                and math.abs(screen.X)<100000 and math.abs(screen.Y)<100000 then
+                return {X=screen.X,Y=screen.Y}
+            end
         end
         -- An unsupported optional control must never disable the room UI.
         local installed,controls=pcall(function()
@@ -4330,4 +4338,4 @@ end
 install_hooks()
 NotifyOnNewObject(MGR, function() install_hooks() end)
 if CFG.lab then RegisterKeyBind(Key.F8, function() install_hooks() end) end
-log("loaded v1.6.0")
+log("loaded v1.6.1")
